@@ -3,6 +3,7 @@ module github.com/jur4ikoff/utils
 go 1.26.5
 
 require (
+	github.com/allure-framework/allure-go/commons v1.3.1
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/prometheus/client_golang v1.23.2

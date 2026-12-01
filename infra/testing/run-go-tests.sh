@@ -1,43 +1,58 @@
 #!/usr/bin/env bash
 set -uo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-mode=${1:?expected unit, shuffle, processes, integration or coverage}
-results="$root/test-results/$mode"
-mkdir -p "$results"
-if ! command -v gotestsum >/dev/null 2>&1; then
-  printf '%s\n' 'gotestsum не найден: вывод отображается в консоли и сохраняется в формате go test -json' >&2
+mode=${1:?expected unit, shuffle, processes, integration, repository-integration or coverage}
+case "$mode" in unit|shuffle|processes|integration|repository-integration|coverage) ;; *) printf 'Неизвестный режим: %s\n' "$mode" >&2; exit 2;; esac
+results=${2:-"$root/test-results/$mode"}
+if [[ "$mode" == integration || "$mode" == repository-integration ]]; then
+  : "${USER_TEST_DATABASE_URL:?required}" "${MODEL_TEST_DATABASE_URL:?required}" "${INFERENCE_TEST_DATABASE_URL:?required}"
 fi
+mkdir -p "$results" || exit 1
+results=$(cd "$results" && pwd) || exit 1
+export ALLURE_RESULTS_DIR="$results/allure-results"
+# Allure appends results; each test run must start with an empty directory.
+rm -rf "$ALLURE_RESULTS_DIR"
+mkdir -p "$ALLURE_RESULTS_DIR"
 if [[ "$mode" == processes ]]; then
   export TEST_PROCESS_LOG="$results/processes.tsv"
   : > "$TEST_PROCESS_LOG"
 fi
 status=0
 for module in user-service model-service inference-service; do
-  case "$mode:$module" in
-    unit:*|shuffle:*|processes:*) flags=(-count=1 -skip '^(TestUserRepositoryIntegration|TestModelsAreIdentifiedByIDWithinProject|TestDeploymentIntegration)' ./...);;
-    coverage:*) flags=(-count=1 -skip '^(TestUserRepositoryIntegration|TestModelsAreIdentifiedByIDWithinProject|TestDeploymentIntegration)' -coverprofile="$results/$module.cover" ./...);;
-    integration:user-service) flags=(-count=1 -run '^TestUserRepositoryIntegration$' ./internal/repository);;
-    integration:model-service) flags=(-count=1 -run '^TestModelsAreIdentifiedByIDWithinProject$' ./internal/repository);;
-    integration:inference-service) flags=(-count=1 -run '^TestDeploymentIntegration' ./internal/repository);;
-    *) printf 'Неизвестный режим: %s\n' "$mode" >&2; exit 2;;
+  if [[ "${TEST_ALLURE_BY_MODULE:-0}" == 1 ]]; then
+    export ALLURE_RESULTS_DIR="$results/$module/allure-results"
+    rm -rf "$ALLURE_RESULTS_DIR"
+    mkdir -p "$ALLURE_RESULTS_DIR"
+  fi
+  case "$module" in
+    user-service) repository_test='TestUserRepositoryIntegration$';;
+    model-service) repository_test='TestModelsAreIdentifiedByIDWithinProject$';;
+    inference-service) repository_test='TestDeploymentIntegration';;
+  esac
+  integration_tests="^(TestServiceIntegration$|$repository_test)"
+  case "$mode" in
+    unit|shuffle|processes) flags=(-count=1 -skip "$integration_tests" ./...);;
+    coverage) flags=(-count=1 -skip "$integration_tests" -coverprofile="$results/$module.cover" ./...);;
+    integration) flags=(-count=1 -run "$integration_tests" ./internal/service ./internal/repository);;
+    repository-integration) flags=(-count=1 -run "^$repository_test" ./internal/repository);;
   esac
   workdir="$root/$module"
   if [[ "$mode" == shuffle ]]; then flags=(-shuffle="${TEST_SHUFFLE_SEED:-on}" "${flags[@]}"); fi
   if [[ "$mode" == processes ]]; then export TEST_PROCESS_MODULE="$module"; flags=(-exec="$root/infra/testing/trace-test-process.sh" "${flags[@]}"); fi
   printf '\n%s: %s\n' "$mode" "$module"
   # Remove previous generated results so an interrupted run cannot be reported as current.
-  rm -f "$results/$module.xml" "$results/$module.json" "$results/$module.tests.html"
+  rm -f "$results/$module.json" "$results/$module.tests.html"
   if [[ "$mode" == coverage ]]; then
     rm -f "$results/$module.cover" "$results/$module.html" "$results/$module.txt" "$results/$module.cobertura.xml"
   fi
-  if command -v gotestsum >/dev/null 2>&1; then
-    if ! (cd "$workdir" && gotestsum --junitfile "$results/$module.xml" --jsonfile "$results/$module.json" -- "${flags[@]}"); then status=1; fi
-  else
-    if ! (cd "$workdir" && go test -json "${flags[@]}" | tee "$results/$module.json" | python3 -u "$root/infra/testing/print-go-test-output.py"); then status=1; fi
-    printf 'Результаты: %s\n' "$results/$module.json"
-  fi
+  if ! (cd "$workdir" && go test -json "${flags[@]}" | tee "$results/$module.json" | python3 -u "$root/infra/testing/print-go-test-output.py"); then status=1; fi
+  printf 'Результаты: %s\n' "$results/$module.json"
   if [[ -s "$results/$module.json" ]]; then
     python3 "$root/infra/testing/render-go-report.py" "$results/$module.json" "$results/$module.tests.html" || status=1
+  fi
+  if [[ "$mode" == integration ]]; then
+    python3 -c 'import json,sys; events=[json.loads(line) for line in open(sys.argv[1])]; outcomes=[e["Action"] for e in events if e.get("Test")=="TestServiceIntegration" and e["Action"] in ("pass","skip","fail")]; sys.exit(0 if outcomes==["pass"] else 1)' "$results/$module.json" || status=1
+    if [[ "$status" != 0 ]]; then break; fi
   fi
   if [[ "$mode" == coverage && -s "$results/$module.cover" ]]; then
     (cd "$workdir" && go tool cover -html="$results/$module.cover" -o "$results/$module.html") || status=1
