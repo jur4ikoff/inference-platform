@@ -34,12 +34,10 @@ def wait_ready():
 
 def run_go_tests(stage):
     env = dict(os.environ, TEST_ALLURE_BY_MODULE="1")
-    mode = stage
     if stage == "integration":
-        mode = "service-integration"
         for service in ("USER", "MODEL", "INFERENCE"):
             env[f"{service}_TEST_DATABASE_URL"] = env["DATABASE_URL"]
-    command = ["bash", str(SCRIPTS / "run-go-tests.sh"), mode, str(RESULTS / stage)]
+    command = ["bash", str(SCRIPTS / "run-go-tests.sh"), stage, str(RESULTS / stage)]
     return subprocess.run(command, env=env).returncode
 
 
@@ -52,17 +50,10 @@ def run_pipeline(*, capture=False):
     signal.signal(signal.SIGTERM, interrupt)
     shutil.copyfile("/usr/local/share/test-snapshot-revision", RESULTS / "snapshot-revision.txt")
     mode = os.environ.get("TEST_MODE", "full")
-    injected_failure = os.environ.get("TEST_FAIL_STAGE", "")
-
     for stage in selected_stages(mode):
         event(stage, "running")
         try:
-            if stage == "integration" and os.environ.get("TEST_PAUSE_STAGE") == stage:
-                (RESULTS / "pause-ready").touch()
-                time.sleep(300)
             status = run_e2e(capture=capture) if stage == "e2e" else run_go_tests(stage)
-            if injected_failure == stage:
-                status = 1
             if stage == "integration" and status == 0:
                 with (RESULTS / "integration-restoration.log").open("w") as log:
                     prepare_database(verify_only=True, stdout=log)
@@ -72,7 +63,7 @@ def run_pipeline(*, capture=False):
             event(stage, "broken", f"runner interrupted or aborted: {error}")
             raise
         if status:
-            event(stage, "failed", f"stage returned {status} (injected failure: {injected_failure or 'none'})")
+            event(stage, "failed", f"stage returned {status}")
             return status
         event(stage, "passed")
     return 0

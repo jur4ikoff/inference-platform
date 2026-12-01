@@ -146,7 +146,6 @@ config: ## Проверить итоговую Compose-конфигурацию
 
 test: ## Запустить unit- и интеграционные тесты
 	$(MAKE) test-unit
-	$(MAKE) test-repository-integration
 	$(MAKE) test-integration
 
 lint: ## Запустить проверки prek для всех отслеживаемых файлов
@@ -185,7 +184,7 @@ test-db-down: ## Остановить тестовую PostgreSQL
 	$(TEST_COMPOSE) down
 
 test-repository-integration: test-db-up ## Запустить интеграционные тесты репозиториев с отдельной БД
-	USER_TEST_DATABASE_URL='$(TEST_DATABASE_URL)' MODEL_TEST_DATABASE_URL='$(TEST_DATABASE_URL)' INFERENCE_TEST_DATABASE_URL='$(TEST_DATABASE_URL)' ./infra/testing/run-go-tests.sh integration
+	USER_TEST_DATABASE_URL='$(TEST_DATABASE_URL)' MODEL_TEST_DATABASE_URL='$(TEST_DATABASE_URL)' INFERENCE_TEST_DATABASE_URL='$(TEST_DATABASE_URL)' ./infra/testing/run-go-tests.sh repository-integration "$(CURDIR)/test-results/integration"
 
 test-coverage: ## Собрать покрытие операторов и отчёты unit-тестов
 	./infra/testing/run-go-tests.sh coverage
@@ -227,5 +226,5 @@ test-unit-allure: ## Запустить unit-тесты, собрать и от�
 test-pipeline: ## unit → integration → E2E в изолированных контейнерах
 	python3 infra/testing/run_test_pipeline.py full
 
-test-integration: ## Запустить интеграционные тесты сервисов с PostgreSQL в контейнерах
+test-integration: ## Запустить интеграционные тесты сервисов и репозиториев с PostgreSQL
 	python3 infra/testing/run_test_pipeline.py integration

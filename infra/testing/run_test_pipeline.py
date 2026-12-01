@@ -9,14 +9,13 @@ import signal
 import subprocess
 import sys
 
-from pipeline_report import TEST_STAGES, event, read_object
+from pipeline_report import event, read_object
 
 ROOT = Path(__file__).resolve().parents[2]
 TESTING = Path(__file__).resolve().parent
 REPORTS = ROOT / "test-results" / "pipeline"
-CACHED_IMAGE = "inference-test-runner:local"
 SERVICES = ("nginx", "user-service", "model-service", "inference-service")
-RUN_MODES = ("full", *TEST_STAGES)
+RUN_MODES = ("full", "integration", "e2e")
 
 
 class TestPipeline:
@@ -46,8 +45,7 @@ class TestPipeline:
             default_history /= mode
         self.history = Path(os.environ.get("TEST_HISTORY_DIR") or default_history).resolve()
         self.model_image = f"{project}-model:local"
-        self.default_runner_image = f"{project}-runner:local"
-        self.runner_image = os.environ.get("TEST_RUNNER_IMAGE") or self.default_runner_image
+        self.runner_image = f"{project}-runner:local"
         self.env = dict(
             os.environ,
             TEST_MODE=mode, TEST_PROJECT=project, TEST_RESULTS_DIR=str(self.results),
@@ -111,29 +109,20 @@ class TestPipeline:
 
     def run(self):
         if self.finalizing:
-            if not self.exists("image", self.runner_image):
-                self.docker("image", "tag", CACHED_IMAGE, self.runner_image)
             return 0
-        if os.environ.get("TEST_SKIP_BUILD") == "1":
-            self.docker("image", "tag", CACHED_IMAGE, self.runner_image)
-        else:
-            self.compose("build", "runner")
-            self.docker("image", "tag", self.runner_image, CACHED_IMAGE)
-        if self.mode in ("full", "e2e"):
-            self.compose("build", "--with-dependencies", "nginx", "e2e-model")
-        elif self.mode == "integration":
+        self.compose("build", "runner")
+        if self.mode == "integration":
             self.compose("build", "postgres")
-
-        if self.mode == "unit":
-            self.stage("setup", "skipped", "unit tests do not require the application stand")
         else:
-            self.stage("setup", "running")
-            self.compose("up", "-d", "--no-build", "--wait", "postgres")
-            self.runner_task("setup", "setup.log")
-            if self.mode in ("full", "e2e"):
-                self.compose("up", "-d", "--no-build", "--no-recreate", "nginx")
-                self.runner_task("ready", "ready.log")
-            self.stage("setup", "passed")
+            self.compose("build", "--with-dependencies", "nginx", "e2e-model")
+
+        self.stage("setup", "running")
+        self.compose("up", "-d", "--no-build", "--wait", "postgres")
+        self.runner_task("setup", "setup.log")
+        if self.mode in ("full", "e2e"):
+            self.compose("up", "-d", "--no-build", "--no-recreate", "nginx")
+            self.runner_task("ready", "ready.log")
+        self.stage("setup", "passed")
 
         runner_args = ("--capture",) if self.capture else ()
         self.compose("run", "-d", "--no-deps", "--name", self.runner, "runner", "pipeline", *runner_args)
@@ -174,10 +163,8 @@ class TestPipeline:
                     self.docker("stop", "--time", "10", container, check=False, **output)
                     if self.exists("container", container):
                         attempt(f"remove {container}", self.docker, "rm", "-f", container, **output)
-            postgres = None
-            if self.mode != "unit":
-                postgres = attempt("check PostgreSQL", self.compose, "ps", "-q", "postgres",
-                                   stdout=subprocess.PIPE, stderr=log)
+            postgres = attempt("check PostgreSQL", self.compose, "ps", "-q", "postgres",
+                               stdout=subprocess.PIPE, stderr=log)
             if postgres and postgres.stdout.strip():
                 with (self.results / "stand.log").open("w") as stand_log:
                     attempt("save stand logs", self.compose, "logs", "--no-color",
@@ -186,7 +173,7 @@ class TestPipeline:
                 attempt("remove model containers", self.remove_models, log)
                 attempt("restore and verify S0", self.compose, "run", "--rm", "--no-deps", "-T",
                         "runner", "setup", **output)
-            elif self.mode != "unit":
+            else:
                 errors.append("PostgreSQL was unavailable for S0 verification")
             attempt("remove Compose stand", self.compose, "down", "--volumes", "--remove-orphans", **output)
             stand_images = [f"{self.project}-{service}:latest" for service in
@@ -205,8 +192,6 @@ class TestPipeline:
         if errors:
             self.stage("cleanup", "failed", "; ".join(errors))
             status = status or 1
-        elif self.mode == "unit":
-            self.stage("cleanup", "passed", "unit runner resources removed")
         else:
             self.stage("cleanup", "passed", "S0 restored and verified; own stand removed")
 
@@ -217,7 +202,7 @@ class TestPipeline:
         with (self.results / "report.log").open("w") as log:
             report = self.docker(*report_command, check=False, stdout=log, stderr=subprocess.STDOUT)
             status = status or report.returncode
-        if self.runner_image == self.default_runner_image:
+        if (self.results / "report-complete").is_file():
             with (self.results / "cleanup.log").open("a") as log:
                 removal = self.docker("image", "rm", self.runner_image, check=False,
                                       stdout=log, stderr=subprocess.STDOUT)

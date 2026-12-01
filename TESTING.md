@@ -100,7 +100,7 @@
 
 Нужны Go версии из `go.mod`, Docker с Compose и доступом к daemon. Один раз установите инструменты отчётов командой `make test-tools`; для этого нужен интернет. `gobco` измеряет покрытие условий, `gocover-cobertura` формирует метрику строк. Для обычного прогона тестов эти инструменты не нужны: официальный Go-адаптер записывает результаты Allure непосредственно из тестов. Инструменты устанавливаются в `.test-tools/` и не изменяют зависимости сервисов. Allure Report 2 устанавливается отдельно.
 
-- `make test` последовательно запускает unit- и интеграционные тесты; для интеграционной части требуется Docker с доступной PostgreSQL.
+- `make test` последовательно запускает `make test-unit` и `make test-integration`. Интеграционные тесты сами поднимают временную PostgreSQL.
 - `make test-unit` запускает тесты сервисов без `-short`, исключая интеграционные тесты PostgreSQL по префиксам имён в `infra/testing/run-go-tests.sh`. Новые интеграционные тесты `inference-service` должны начинаться с `TestDeploymentIntegration`. Результаты: `test-results/unit/`, данные Allure — в подкаталоге `allure-results/`.
 - `make test-repository-integration` поднимает отдельный PostgreSQL и запускает интеграционные тесты репозиториев с явно заданными URL. Unit и интеграционные тесты deployment находятся в одном файле `inference-service/internal/repository/deployment_test.go`; интеграционные функции имеют префикс `TestDeploymentIntegration`, чтобы сценарий запуска мог отделить их от unit-тестов. Результаты: `test-results/integration/`. Порт по умолчанию 55432; изменить можно через `TEST_POSTGRES_PORT`. Тесты самостоятельно готовят изолированные временные таблицы или схему и применяют необходимые миграции.
 - `make test-db-down` останавливает тестовый стенд. Данные PostgreSQL хранятся в tmpfs и удаляются при остановке контейнера; приложение и его БД команда не затрагивает.
@@ -229,112 +229,55 @@ cat test-results/processes/processes.tsv
 
 Подсчёт относится только к запускам тестовых бинарников: в него не входят процессы `go test`, компилятора, возможные дочерние процессы тестов, потоки ОС и горутины.
 
-## 7. Контейнерный pipeline
+## 7. Локальный запуск и CI
 
-### Запуск тестов
-
-Выполняйте команды из корня репозитория. Для контейнерных прогонов нужны
-Python 3 и Docker с Compose 2.24.4 или новее. Нужен доступ к Docker socket. Для первой
-сборки и загрузки весов модели нужен интернет.
+Команды выполняются из корня репозитория. Для запуска unit-тестов на хосте
+нужны Go и Python 3. Для контейнерных команд нужны Python 3 и Docker с Compose
+2.24.4 или новее. Интернет нужен для загрузки образов, зависимостей и весов модели.
 
 | Команда | Что запускает |
 | --- | --- |
-| `make test-pipeline` | Полный прогон в Docker по порядку unit → integration → E2E. |
-| `make test-unit` | Unit-тесты на хосте. Нужен Go, PostgreSQL не требуется. |
-| `python3 infra/testing/run_test_pipeline.py unit` | Unit-тесты в Docker, как в CI. |
-| `make test-integration` | Интеграционные тесты сервисов с отдельной PostgreSQL. |
-| `python3 infra/testing/run_test_pipeline.py e2e` | E2E-сценарий запуска, вызова и остановки модели на тестовом стенде. |
-| `make lint` | Линтеры и статические проверки. |
+| `make test-unit` | Unit-тесты на хосте без Docker и PostgreSQL. |
+| `make test-integration` | Интеграционные тесты сервисов и репозиториев с временной PostgreSQL. |
+| `make test` | Unit-тесты и затем интеграционные тесты. |
+| `make test-pipeline` | Unit → integration → E2E в Docker, с общим отчётом Allure. |
+| `python3 infra/testing/run_test_pipeline.py e2e` | Только E2E на временном стенде. |
 
-Контейнерный прогон печатает путь к результатам в `test-results/pipeline/`.
-В каталоге прогона лежат `summary.json`, логи и `allure-report/`. Если установлен
-Allure Report 2 CLI, откройте отчёт командой
-`allure open test-results/pipeline/<каталог-прогона>/allure-report`, подставив имя
-каталога из вывода команды.
+Локально и в CI выполняются одни и те же Go-тесты. Интеграционные тесты
+используют настоящие репозитории и PostgreSQL. В тесте `inference-service`
+GoMock подменяет Docker runtime. Каждый запуск integration получает отдельный
+Compose-проект и свою БД, поэтому несколько вызовов `make test-integration`
+могут выполняться одновременно.
 
-### Устройство стенда
+В GitHub Actions задания связаны через `needs` в порядке
+`unit → integration → e2e`. Задание `unit` выполняет `make lint`, затем
+`make test-unit` прямо на GitHub runner и публикует HTML-отчёты и исходные
+результаты Allure в `tests-unit`. Задания `integration` и `e2e` используют
+Docker и публикуют готовые Allure-отчёты с историей в `tests-integration` и
+`tests-e2e`. При сбое следующие задания получают статус `skipped`.
 
-Локальный стенд использует `infra/docker-compose.yaml` с переопределениями из
-`infra/testing/compose.test.yaml`. Для полного прогона
-`infra/testing/e2e/compose.yaml` задаёт образ модели и отключает публикацию
-портов Nginx и Grafana. E2E использует штатные образы сервисов, конфигурацию
-`nginx/nginx.conf` и зависимости из основного Compose. Сервисы запускаются в
-отдельной сети, а PostgreSQL хранит данные прогона в `tmpfs`. Для прогона нужен
-Compose 2.24.4 или новее.
+### Отчёты и логи
 
-Go, PostgreSQL, Java и Allure работают в контейнерах. Один образ runner содержит Go 1.26.5, зависимости из `go.mod`/`go.sum`, Allure 2, Python и утилиту `bootstrap-admin`. В build-контейнер передаётся snapshot текущих исходников (без ключей и `.env`), оформляется как временный Git-репозиторий и клонируется внутри контейнера; bootstrap-admin и тесты используют эту клонированную копию, а образы сервисов собираются их штатными Dockerfile из того же рабочего дерева. Так локальные незакоммиченные изменения включены в проверку, а в CI snapshot основан на checkout проверяемого коммита. `commit.txt`, `worktree.txt` и `snapshot-revision.txt` сохраняют исходный HEAD, наличие локальных изменений и ревизию временного snapshot; рабочий Git-репозиторий скрипт не изменяет.
+`make test-unit` сохраняет результаты в `test-results/unit/`. Контейнерные
+прогоны печатают путь после `Results:`. В этом каталоге находятся
+`summary.json`, `allure-report/` и логи выполненных стадий. Для просмотра
+HTML-отчёта в браузере с установленным Allure Report 2 CLI выполните
+`allure open <каталог-прогона>/allure-report`. `stand.log` содержит логи
+контейнеров этого Compose-проекта, `e2e.log` — запросы и ответ модели.
 
-Порядок: миграции и bootstrap → unit ЛР №1 → ровно три `TestServiceIntegration` → один E2E на Python через HTTP. Новые integration исключены из unit и запускаются с `-count=1`, каждый использует настоящий сервисный слой, репозиторий и PostgreSQL. Только Docker runtime в integration inference-service заменён fake. Отсутствие DSN, пропуск или отсутствие одного из трёх результатов завершают обязательный integration-прогон ошибкой. Unit-тесты запускаются через `make test-unit`, тесты репозиториев — через `make test-repository-integration`, а три теста сервисов — через `make test-integration`.
+### E2E и захват трафика
 
-E2E находится в `infra/testing/e2e/`. Тест на `unittest` входит через Nginx, создаёт проект и получает project token, создаёт модель, запускает её, проверяет реальную генерацию через `POST /inference/{project}/{model}/completion` и останавливает deployment. Используется CPU-образ llama.cpp и модель [Stories260K](https://huggingface.co/ggml-org/tiny-llamas/blob/main/stories260K.gguf) размером 1,19 МБ. При первом запуске llama.cpp загружает веса с Hugging Face.
+E2E поднимает штатные сервисы и Nginx на отдельном Compose-стенде, выполняет
+логин, создание и запуск модели Stories260K, запрос на генерацию и остановку
+модели. После прогона Compose-стенд удаляется. Тестовая Grafana внутри стенда
+использует логин `admin` и пароль `test-grafana-password`.
 
-Каждый вызов создаёт проект `inference-tests-<время>-<pid>-<случайное число>`, отдельную сеть и PostgreSQL без фиксированных host-портов/имён. Результаты печатаются в начале и сохраняются в `test-results/pipeline/<project>/`. При ошибке следующие стадии не выполняются и показаны skipped. Финализация при завершении, SIGINT или SIGTERM останавливает писателей и только модельные контейнеры сети этого прогона, пересоздаёт тестовую БД, применяет все штатные миграции и seed, проверяет S0 SQL-запросами и удаляет ресурсы Compose. Общие ML-кеши и чужие контейнеры не удаляются. SIGKILL всей машины не обрабатывается.
-
-В каталоге прогона сохраняются `summary.json`, Go JSON и native Allure в `unit/` и `integration/`, HTML-отчёт `allure-report/`, логи подготовки, стенда и runner, `e2e.log` с HTTP-статусами и ответом модели, а также `cleanup.log` с подтверждением `S0 verified`. CI исключает каталог `keys/` из артефактов.
-
-Локальный `make test-pipeline` выполняет стадии последовательно. В GitHub Actions
-отдельные задания связаны через `needs` и выполняются в порядке `unit → integration → e2e`.
-При сбое GitHub Actions отмечает следующие задания как `skipped`. Шаги финализации
-и публикации отчёта в запущенном задании выполняются и при ошибке тестов.
-Задание `unit` сначала выполняет `make lint` и запускает тесты без PostgreSQL.
-Каждое задание CI публикует свой артефакт с отчётом и логами и сохраняет
-отдельную историю Allure.
-
-История лежит в `test-results/pipeline/history/`. Одностадийные прогоны используют
-подкаталог с именем стадии. В новый отчёт переносится история Allure, а исходные
-результаты предыдущих прогонов остаются в их каталогах. Обновление истории
-защищено блокировкой. Путь можно изменить через `TEST_HISTORY_DIR`.
-`TEST_RESULTS_DIR` должен указывать на новый пустой каталог.
-
-### Захват трафика автоматического E2E
-
-Из корня репозитория запустите только E2E с записью трафика.
+Для записи HTTP-трафика автоматического E2E запустите:
 
 ```sh
 python3 infra/testing/run_test_pipeline.py e2e --capture
 ```
 
-Тестовый runner сам включает захват HTTP перед логином и останавливает его
-после сценария. В каталоге из строки `Results:` лежат
-`model-lifecycle-auto.pcap`, `e2e.log` и `capture.log`. Откройте файл `.pcap`
-в Wireshark. Фильтр `tcp.port == 80` и **Follow → TCP Stream** покажут запросы
-и ответы. Дамп содержит тестовые учётные данные и токены.
-
-### Демонстрация повторяемости и изоляции
-
-Команда `make test-integration` запускает три интеграционных сценария сервисов. После первой сборки `TEST_SKIP_BUILD=1` переиспользует runner; после изменения тестов или `bootstrap-admin` выполните обычную сборку. По три integration выполняются два раза последовательно и два раза одновременно:
-
-```sh
-TEST_SKIP_BUILD=1 python3 infra/testing/run_test_pipeline.py integration
-TEST_SKIP_BUILD=1 python3 infra/testing/run_test_pipeline.py integration
-TEST_SKIP_BUILD=1 python3 infra/testing/run_test_pipeline.py integration > /tmp/test-pipeline-a.log 2>&1 &
-a=$!
-TEST_SKIP_BUILD=1 python3 infra/testing/run_test_pipeline.py integration > /tmp/test-pipeline-b.log 2>&1 &
-b=$!
-wait "$a"
-wait "$b"
-```
-
-Два последовательных отчёта также демонстрируют тренд Allure. В каждом `integration/<service>.json` должна быть одна запись pass для `TestServiceIntegration`, а `cleanup.log` должен содержать подтверждение S0. Проверить отсутствие оставшихся контейнеров конкретного проекта: `docker ps -a --filter label=com.docker.compose.project=<project>`.
-
-### Демонстрация отказа и прерывания
-
-Контроли ниже предназначены для ручной демонстрации, не добавляют продуктовых сценариев. `TEST_FAIL_STAGE=integration` вызывает отказ после интеграционных проверок: unit/integration имеют результаты, E2E skipped. `TEST_FAIL_STAGE=e2e` вызывает отказ после перехода реального deployment в running, до остановки модели. Оба вызова должны завершиться с ненулевым кодом, сохранить отчёт и подтвердить восстановление S0:
-
-```sh
-TEST_SKIP_BUILD=1 TEST_FAIL_STAGE=integration python3 infra/testing/run_test_pipeline.py full
-TEST_SKIP_BUILD=1 TEST_FAIL_STAGE=e2e python3 infra/testing/run_test_pipeline.py full
-```
-
-Для прерывания с живым deployment задайте отдельные пути, дождитесь `pause-ready` и отправьте TERM внешнему скрипту; он вернёт 143 после финализации:
-
-```sh
-TEST_RESULTS_DIR="$PWD/test-results/pipeline/interruption-demo" \
-TEST_SKIP_BUILD=1 TEST_PAUSE_STAGE=e2e python3 infra/testing/run_test_pipeline.py full > /tmp/test-pipeline-interrupt.log 2>&1 &
-pid=$!
-while [ ! -f test-results/pipeline/interruption-demo/pause-ready ]; do sleep 1; done
-kill -TERM "$pid"
-wait "$pid"
-```
-
-Используйте новый пустой каталог для каждого повтора. Для демонстрации прерывания integration аналогично задайте `TEST_PAUSE_STAGE=integration`. В `summary.json` прерванная стадия broken, следующие skipped, cleanup passed; в `cleanup.log` видна проверка S0 до удаления БД. Если внешний процесс был остановлен до завершения очистки, CI вызывает `python3 infra/testing/run_test_pipeline.py finalize` с теми же `TEST_PROJECT`, `TEST_RESULTS_DIR` и `TEST_HISTORY_DIR`.
+В каталоге из строки `Results:` сохранится `model-lifecycle-auto.pcap`.
+Откройте его в Wireshark и используйте фильтр `tcp.port == 80`. Дамп содержит
+тестовые учётные данные и токены.

@@ -3,7 +3,6 @@ from contextlib import contextmanager, nullcontext, redirect_stdout
 from http import HTTPStatus
 import http.client
 import json
-import os
 import signal
 import subprocess
 import time
@@ -86,12 +85,6 @@ class ModelLifecycleTest(unittest.TestCase):
             self.fail(f"Deployment did not reach running: {current}")
 
         self.check_inference(f"/inference/{project}/{MODEL_NAME}")
-
-        # The interruption demo pauses while the deployment is still running.
-        if os.environ.get("TEST_PAUSE_STAGE") == "e2e":
-            (RESULTS / "pause-ready").touch()
-            time.sleep(300)
-        self.assertNotEqual(os.environ.get("TEST_FAIL_STAGE"), "e2e", "Injected E2E failure")
 
         self.request("DELETE", deployment_path, HTTPStatus.ACCEPTED, HTTPStatus.NO_CONTENT)
         for _ in range(45):

@@ -35,9 +35,8 @@ services:
         TEST_SOURCE_REVISION: ${TEST_SOURCE_REVISION:-unknown}
     environment:
       TEST_MODE: ${TEST_MODE:-full}
-      TEST_FAIL_STAGE: ${TEST_FAIL_STAGE:-}
-      TEST_PAUSE_STAGE: ${TEST_PAUSE_STAGE:-}
-      TEST_PROJECT: ${TEST_PROJECT}
+      CGO_ENABLED: "0"
+      GOFLAGS: ${GOFLAGS:--p=2}
     volumes:
       - ${TEST_RESULTS_DIR:?set TEST_RESULTS_DIR}:/results
       - ${TEST_HISTORY_DIR:?set TEST_HISTORY_DIR}:/history

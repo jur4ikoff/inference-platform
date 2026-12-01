@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -uo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-mode=${1:?expected unit, shuffle, processes, integration, service-integration or coverage}
-case "$mode" in unit|shuffle|processes|integration|service-integration|coverage) ;; *) printf 'Неизвестный режим: %s\n' "$mode" >&2; exit 2;; esac
+mode=${1:?expected unit, shuffle, processes, integration, repository-integration or coverage}
+case "$mode" in unit|shuffle|processes|integration|repository-integration|coverage) ;; *) printf 'Неизвестный режим: %s\n' "$mode" >&2; exit 2;; esac
 results=${2:-"$root/test-results/$mode"}
-if [[ "$mode" == service-integration ]]; then
+if [[ "$mode" == integration || "$mode" == repository-integration ]]; then
   : "${USER_TEST_DATABASE_URL:?required}" "${MODEL_TEST_DATABASE_URL:?required}" "${INFERENCE_TEST_DATABASE_URL:?required}"
 fi
 mkdir -p "$results" || exit 1
@@ -24,14 +24,17 @@ for module in user-service model-service inference-service; do
     rm -rf "$ALLURE_RESULTS_DIR"
     mkdir -p "$ALLURE_RESULTS_DIR"
   fi
-  case "$mode:$module" in
-    unit:*|shuffle:*|processes:*) flags=(-count=1 -skip '^(TestServiceIntegration|TestUserRepositoryIntegration|TestModelsAreIdentifiedByIDWithinProject|TestDeploymentIntegration)' ./...);;
-    coverage:*) flags=(-count=1 -skip '^(TestServiceIntegration|TestUserRepositoryIntegration|TestModelsAreIdentifiedByIDWithinProject|TestDeploymentIntegration)' -coverprofile="$results/$module.cover" ./...);;
-    service-integration:*) flags=(-count=1 -run '^TestServiceIntegration$' ./internal/service);;
-    integration:user-service) flags=(-count=1 -run '^TestUserRepositoryIntegration$' ./internal/repository);;
-    integration:model-service) flags=(-count=1 -run '^TestModelsAreIdentifiedByIDWithinProject$' ./internal/repository);;
-    integration:inference-service) flags=(-count=1 -run '^TestDeploymentIntegration' ./internal/repository);;
-    *) printf 'Неизвестный режим: %s\n' "$mode" >&2; exit 2;;
+  case "$module" in
+    user-service) repository_test='TestUserRepositoryIntegration$';;
+    model-service) repository_test='TestModelsAreIdentifiedByIDWithinProject$';;
+    inference-service) repository_test='TestDeploymentIntegration';;
+  esac
+  integration_tests="^(TestServiceIntegration$|$repository_test)"
+  case "$mode" in
+    unit|shuffle|processes) flags=(-count=1 -skip "$integration_tests" ./...);;
+    coverage) flags=(-count=1 -skip "$integration_tests" -coverprofile="$results/$module.cover" ./...);;
+    integration) flags=(-count=1 -run "$integration_tests" ./internal/service ./internal/repository);;
+    repository-integration) flags=(-count=1 -run "^$repository_test" ./internal/repository);;
   esac
   workdir="$root/$module"
   if [[ "$mode" == shuffle ]]; then flags=(-shuffle="${TEST_SHUFFLE_SEED:-on}" "${flags[@]}"); fi
@@ -47,7 +50,7 @@ for module in user-service model-service inference-service; do
   if [[ -s "$results/$module.json" ]]; then
     python3 "$root/infra/testing/render-go-report.py" "$results/$module.json" "$results/$module.tests.html" || status=1
   fi
-  if [[ "$mode" == service-integration ]]; then
+  if [[ "$mode" == integration ]]; then
     python3 -c 'import json,sys; events=[json.loads(line) for line in open(sys.argv[1])]; outcomes=[e["Action"] for e in events if e.get("Test")=="TestServiceIntegration" and e["Action"] in ("pass","skip","fail")]; sys.exit(0 if outcomes==["pass"] else 1)' "$results/$module.json" || status=1
     if [[ "$status" != 0 ]]; then break; fi
   fi
