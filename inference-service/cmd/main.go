@@ -162,6 +162,27 @@ func run() error {
 	defer httpListener.Close()
 	defer httpServer.Close()
 	logger.Info().Str("address", httpListener.Addr().String()).Msg("HTTP model proxy starting")
+	httpServers := []*http.Server{httpServer}
+	httpListeners := []net.Listener{httpListener}
+	if cfg.InternalHTTPAddr != "" {
+		readHandler := api.NewHandler(deploymentService).ReadHTTP()
+		readServer := &http.Server{
+			Handler: http.TimeoutHandler(telemetry.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				readHandler.ServeHTTP(w, r.WithContext(telemetry.WithLogger(r.Context(), logger)))
+			}), "inference-api"), cfg.RequestTimeout, "request timed out"),
+			ReadHeaderTimeout: 5 * time.Second,
+			BaseContext:       httpServer.BaseContext,
+		}
+		readListener, err := net.Listen("tcp", cfg.InternalHTTPAddr)
+		if err != nil {
+			return fmt.Errorf("open internal HTTP API port: %w", err)
+		}
+		defer readListener.Close()
+		defer readServer.Close()
+		httpServers = append(httpServers, readServer)
+		httpListeners = append(httpListeners, readListener)
+		logger.Info().Str("address", readListener.Addr().String()).Msg("Internal HTTP API starting")
+	}
 
 	var stopDeploymentManager func()
 	if deploymentManager != nil {
@@ -181,17 +202,20 @@ func run() error {
 		logger.Info().Msg("deployment manager started")
 	}
 
-	serveErr := make(chan error, 2)
+	serverCount := 1 + len(httpServers)
+	serveErr := make(chan error, serverCount)
 	go func() {
 		serveErr <- server.Serve(listener)
 	}()
-	go func() {
-		err := httpServer.Serve(httpListener)
-		if errors.Is(err, http.ErrServerClosed) {
-			err = nil
-		}
-		serveErr <- err
-	}()
+	for i, srv := range httpServers {
+		go func() {
+			err := srv.Serve(httpListeners[i])
+			if errors.Is(err, http.ErrServerClosed) {
+				err = nil
+			}
+			serveErr <- err
+		}()
+	}
 
 	var serveFailure error
 	select {
@@ -205,28 +229,32 @@ func run() error {
 	}
 
 	logger.Info().Dur("timeout", shutdownTimeout).Msg("shutting down servers")
-	stopped := make(chan struct{}, 2)
+	stopped := make(chan struct{}, serverCount)
 	go func() {
 		server.GracefulStop()
 		stopped <- struct{}{}
 	}()
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancelShutdown()
-	go func() {
-		if err := httpServer.Shutdown(shutdownCtx); err != nil {
-			_ = httpServer.Close()
-		}
-		stopped <- struct{}{}
-	}()
-	for count := 0; count < 2; {
+	for _, srv := range httpServers {
+		go func() {
+			if err := srv.Shutdown(shutdownCtx); err != nil {
+				_ = srv.Close()
+			}
+			stopped <- struct{}{}
+		}()
+	}
+	for count := 0; count < serverCount; {
 		select {
 		case <-stopped:
 			count++
 		case <-shutdownCtx.Done():
 			logger.Warn().Msg("server shutdown timeout reached; forcing stop")
 			server.Stop()
-			_ = httpServer.Close()
-			for count < 2 {
+			for _, srv := range httpServers {
+				_ = srv.Close()
+			}
+			for count < serverCount {
 				<-stopped
 				count++
 			}

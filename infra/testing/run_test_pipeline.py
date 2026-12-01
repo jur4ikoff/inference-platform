@@ -19,10 +19,10 @@ RUN_MODES = ("full", "integration", "e2e")
 
 
 class TestPipeline:
-    def __init__(self, mode, *, capture=False):
+    def __init__(self, mode, *, capture=False, project=None, results=None, history=None):
         self.finalizing = mode == "finalize"
         self.capture = capture
-        project = os.environ.get("TEST_PROJECT")
+        project = project or os.environ.get("TEST_PROJECT")
         if self.finalizing and not project:
             raise ValueError("finalize requires the original TEST_PROJECT")
         if not project:
@@ -33,7 +33,7 @@ class TestPipeline:
         self.project = project
         self.network = f"{project}_default"
         self.runner = f"{project}-runner"
-        self.results = Path(os.environ.get("TEST_RESULTS_DIR") or REPORTS / project).resolve()
+        self.results = Path(results or os.environ.get("TEST_RESULTS_DIR") or REPORTS / project).resolve()
         self.mode_file = self.results / "mode.txt"
         if self.finalizing:
             mode = self.mode_file.read_text().strip() if self.mode_file.is_file() else "full"
@@ -43,7 +43,7 @@ class TestPipeline:
         default_history = REPORTS / "history"
         if mode != "full":
             default_history /= mode
-        self.history = Path(os.environ.get("TEST_HISTORY_DIR") or default_history).resolve()
+        self.history = Path(history or os.environ.get("TEST_HISTORY_DIR") or default_history).resolve()
         self.model_image = f"{project}-model:local"
         self.runner_image = f"{project}-runner:local"
         self.env = dict(
@@ -107,9 +107,7 @@ class TestPipeline:
                          "-T", "runner", action,
                          stdout=output, stderr=subprocess.STDOUT)
 
-    def run(self):
-        if self.finalizing:
-            return 0
+    def prepare(self):
         self.compose("build", "runner")
         if self.mode == "integration":
             self.compose("build", "postgres")
@@ -124,6 +122,10 @@ class TestPipeline:
             self.runner_task("ready", "ready.log")
         self.stage("setup", "passed")
 
+    def run(self):
+        if self.finalizing:
+            return 0
+        self.prepare()
         runner_args = ("--capture",) if self.capture else ()
         self.compose("run", "-d", "--no-deps", "--name", self.runner, "runner", "pipeline", *runner_args)
         with (self.results / "runner.log").open("w") as output:

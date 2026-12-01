@@ -50,6 +50,7 @@ help: ## Показать доступные команды
 		'  generate-mocks      Сгенерировать тестовые моки inference-service' \
 		'  test-repository-integration  Интеграционные тесты репозиториев с PostgreSQL' \
 		'  test-pipeline           unit → integration → E2E в Docker' \
+		'  benchmark-transport    Сравнить чтение, запись и листинг по gRPC и HTTP' \
 		'  test-integration    Интеграционные тесты сервисов с PostgreSQL' \
 		'  test-shuffle        Запустить unit-тесты в случайном порядке' \
 		'  test-coverage       Сформировать отчёты покрытия операторов' \
@@ -222,7 +223,11 @@ test-unit-allure: ## Запустить unit-тесты, собрать и от�
 	@status=0; $(MAKE) test-unit || status=$$?; \
 	$(MAKE) allure-open ALLURE_RESULTS=unit || status=1; exit $$status
 
-.PHONY: test-pipeline test-integration
+.PHONY: test-pipeline test-integration benchmark-transport
+
+benchmark-transport: ## Микробенчмарк операций с deployment по gRPC и HTTP
+	python3 infra/testing/transport/run.py
+
 test-pipeline: ## unit → integration → E2E в изолированных контейнерах
 	python3 infra/testing/run_test_pipeline.py full
 

@@ -15,6 +15,7 @@ type Config struct {
 	Version                string
 	GRPCAddr               string
 	HTTPAddr               string
+	InternalHTTPAddr       string
 	RequestTimeout         time.Duration
 	DatabaseURL            string
 	DatabaseMaxConns       int32
@@ -94,6 +95,7 @@ func Load() (Config, error) {
 		ServiceName: env("OTEL_SERVICE_NAME", "inference-service"), Version: env("APP_VERSION", "dev"),
 		GRPCAddr:               env("GRPC_ADDR", ":9091"),
 		HTTPAddr:               env("HTTP_ADDR", ":8080"),
+		InternalHTTPAddr:       strings.TrimSpace(os.Getenv("INTERNAL_HTTP_ADDR")),
 		RequestTimeout:         requestTimeout,
 		DatabaseURL:            strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		DatabaseMaxConns:       int32(maxConns),
