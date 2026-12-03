@@ -77,7 +77,6 @@ var probes = []probe{
 	{"user-service", "http", "http://user-service:8080/healthz"},
 	{"model-service", "http", "http://model-service:8081/healthz"},
 	{"inference-service", "http", "http://inference-service:8080/healthz"},
-	{"adminer", "http", "http://adminer:8080/"},
 	{"postgres", "tcp", "postgres:5432"},
 	{"loki", "tcp", "loki:3100"},
 	{"prometheus", "tcp", "prometheus:9090"},

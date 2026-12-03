@@ -30,6 +30,12 @@ type dockerContainer struct {
 }
 
 type dockerStats struct {
+	BlockIO struct {
+		ServiceBytes []struct {
+			Operation string  `json:"op"`
+			Value     *uint64 `json:"value"`
+		} `json:"io_service_bytes_recursive"`
+	} `json:"blkio_stats"`
 	CPU struct {
 		Usage struct {
 			Total uint64 `json:"total_usage"`
@@ -60,7 +66,17 @@ func (d *dockerMetrics) get(ctx context.Context, path string, out any) error {
 func (d *dockerMetrics) write(parent context.Context, w io.Writer) {
 	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
 	defer cancel()
-	_, _ = fmt.Fprint(w, "# HELP platform_container_cpu_usage_seconds_total CPU time consumed by a running container.\n# TYPE platform_container_cpu_usage_seconds_total counter\n# HELP platform_container_memory_working_set_bytes Container memory usage excluding inactive file cache.\n# TYPE platform_container_memory_working_set_bytes gauge\n# HELP platform_container_usage_scrape_success Whether all running container statistics were collected.\n# TYPE platform_container_usage_scrape_success gauge\n")
+	_, _ = fmt.Fprint(w, `# HELP platform_container_cpu_usage_seconds_total CPU time consumed by a running container.
+# TYPE platform_container_cpu_usage_seconds_total counter
+# HELP platform_container_memory_working_set_bytes Container memory usage excluding inactive file cache.
+# TYPE platform_container_memory_working_set_bytes gauge
+# HELP platform_container_block_read_bytes_total Bytes read from block devices by a running container.
+# TYPE platform_container_block_read_bytes_total counter
+# HELP platform_container_block_write_bytes_total Bytes written to block devices by a running container.
+# TYPE platform_container_block_write_bytes_total counter
+# HELP platform_container_usage_scrape_success Whether all running container statistics were collected.
+# TYPE platform_container_usage_scrape_success gauge
+`)
 	var containers []dockerContainer
 	if err := d.get(ctx, "/v1.41/containers/json", &containers); err != nil {
 		_, _ = fmt.Fprintln(w, "platform_container_usage_scrape_success 0")
@@ -112,6 +128,27 @@ func (d *dockerMetrics) write(parent context.Context, w io.Writer) {
 			memory -= inactive
 		}
 		_, _ = fmt.Fprintf(w, "platform_container_cpu_usage_seconds_total{%s} %g\nplatform_container_memory_working_set_bytes{%s} %d\n", labels, float64(s.stats.CPU.Usage.Total)/1e9, labels, memory)
+		var read, write uint64
+		var hasRead, hasWrite bool
+		for _, device := range s.stats.BlockIO.ServiceBytes {
+			if device.Value == nil {
+				continue
+			}
+			switch strings.ToLower(device.Operation) {
+			case "read":
+				read += *device.Value
+				hasRead = true
+			case "write":
+				write += *device.Value
+				hasWrite = true
+			}
+		}
+		if hasRead {
+			_, _ = fmt.Fprintf(w, "platform_container_block_read_bytes_total{%s} %d\n", labels, read)
+		}
+		if hasWrite {
+			_, _ = fmt.Fprintf(w, "platform_container_block_write_bytes_total{%s} %d\n", labels, write)
+		}
 	}
 	_, _ = fmt.Fprintf(w, "platform_container_usage_scrape_success %d\n", success)
 }

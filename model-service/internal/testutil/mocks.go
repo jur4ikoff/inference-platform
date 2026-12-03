@@ -34,12 +34,13 @@ func (m *MockModelRepository) Delete(ctx context.Context, project, id string) er
 
 // MockModelRuntime delegates each call to the corresponding Func field.
 type MockModelRuntime struct {
-	StartFunc                 func(ctx context.Context, model domain.Model) error
-	CreateDeploymentFunc      func(ctx context.Context, model domain.Model) (domain.Deployment, error)
-	GetDeploymentFunc         func(ctx context.Context, model domain.Model) (domain.Deployment, error)
-	GetDeploymentsHistoryFunc func(ctx context.Context, project string) ([]domain.Deployment, error)
-	GetActiveDeploymentsFunc  func(ctx context.Context, project string) ([]domain.Deployment, error)
-	StopDeploymentFunc        func(ctx context.Context, deployment domain.Deployment) error
+	StartFunc                       func(ctx context.Context, model domain.Model) error
+	CreateDeploymentFunc            func(ctx context.Context, model domain.Model) (domain.Deployment, error)
+	GetDeploymentFunc               func(ctx context.Context, model domain.Model) (domain.Deployment, error)
+	GetLatestDeploymentStatusesFunc func(ctx context.Context, project string, ids []string) (map[string]string, error)
+	GetDeploymentsHistoryFunc       func(ctx context.Context, project string) ([]domain.Deployment, error)
+	GetActiveDeploymentsFunc        func(ctx context.Context, project string) ([]domain.Deployment, error)
+	StopDeploymentFunc              func(ctx context.Context, deployment domain.Deployment) error
 }
 
 func (m *MockModelRuntime) Start(ctx context.Context, model domain.Model) error {
@@ -50,6 +51,9 @@ func (m *MockModelRuntime) CreateDeployment(ctx context.Context, model domain.Mo
 }
 func (m *MockModelRuntime) GetDeployment(ctx context.Context, model domain.Model) (domain.Deployment, error) {
 	return m.GetDeploymentFunc(ctx, model)
+}
+func (m *MockModelRuntime) GetLatestDeploymentStatuses(ctx context.Context, project string, ids []string) (map[string]string, error) {
+	return m.GetLatestDeploymentStatusesFunc(ctx, project, ids)
 }
 func (m *MockModelRuntime) GetDeploymentsHistory(ctx context.Context, project string) ([]domain.Deployment, error) {
 	return m.GetDeploymentsHistoryFunc(ctx, project)

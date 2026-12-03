@@ -94,7 +94,9 @@ func run() error {
 	}
 	userService := service.NewUserService(
 		users,
-		infrastructure.NewPasswordHasher(cfg.PasswordWorkers),
+		infrastructure.NewPasswordHasherWithQueue(
+			cfg.PasswordWorkers, cfg.PasswordQueueSize, cfg.PasswordQueueWait, cfg.PasswordHashFast,
+		),
 		tokens,
 		infrastructure.IDGenerator{},
 		infrastructure.Clock{},

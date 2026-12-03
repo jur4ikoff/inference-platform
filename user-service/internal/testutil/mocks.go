@@ -143,8 +143,10 @@ type MockPasswordHasher struct {
 
 var _ service.PasswordHasher = (*MockPasswordHasher)(nil)
 
-func (m *MockPasswordHasher) Hash(password string) (string, error) { return m.HashFunc(password) }
-func (m *MockPasswordHasher) Compare(hash, password string) error {
+func (m *MockPasswordHasher) Hash(_ context.Context, password string) (string, error) {
+	return m.HashFunc(password)
+}
+func (m *MockPasswordHasher) Compare(_ context.Context, hash, password string) error {
 	return m.CompareFunc(hash, password)
 }
 

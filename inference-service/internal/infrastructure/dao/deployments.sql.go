@@ -155,6 +155,48 @@ func (q *Queries) GetDeploymentState(ctx context.Context, containerID string) (G
 	return i, err
 }
 
+const getLatestDeploymentStatuses = `-- name: GetLatestDeploymentStatuses :many
+SELECT m.model_id::uuid AS model_id, COALESCE(latest.status, 'STOPPED')::text AS status
+FROM unnest($1::uuid[]) AS m(model_id)
+LEFT JOIN LATERAL (
+    SELECT d.status
+    FROM deployments d
+    WHERE d.project = $2 AND d.model_id = m.model_id
+    ORDER BY d.created_at DESC NULLS LAST, d.id DESC
+    LIMIT 1
+) AS latest ON true
+`
+
+type GetLatestDeploymentStatusesParams struct {
+	ModelIds []pgtype.UUID
+	Project  string
+}
+
+type GetLatestDeploymentStatusesRow struct {
+	ModelID pgtype.UUID
+	Status  string
+}
+
+func (q *Queries) GetLatestDeploymentStatuses(ctx context.Context, arg GetLatestDeploymentStatusesParams) ([]GetLatestDeploymentStatusesRow, error) {
+	rows, err := q.db.Query(ctx, getLatestDeploymentStatuses, arg.ModelIds, arg.Project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GetLatestDeploymentStatusesRow{}
+	for rows.Next() {
+		var i GetLatestDeploymentStatusesRow
+		if err := rows.Scan(&i.ModelID, &i.Status); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAllDeployments = `-- name: ListAllDeployments :many
 SELECT id, container_id, model_id, project, username, name, deployment_name, status, spec, created_at, updated_at
 FROM deployments

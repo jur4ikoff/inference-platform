@@ -985,6 +985,102 @@ func (x *ListAllDeploymentsResponse) GetNextPageToken() string {
 	return ""
 }
 
+type GetLatestDeploymentStatusesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Project       string                 `protobuf:"bytes,1,opt,name=project,proto3" json:"project,omitempty"`
+	ModelIds      []string               `protobuf:"bytes,2,rep,name=model_ids,json=modelIds,proto3" json:"model_ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetLatestDeploymentStatusesRequest) Reset() {
+	*x = GetLatestDeploymentStatusesRequest{}
+	mi := &file_inference_v1_inference_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetLatestDeploymentStatusesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetLatestDeploymentStatusesRequest) ProtoMessage() {}
+
+func (x *GetLatestDeploymentStatusesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_inference_v1_inference_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetLatestDeploymentStatusesRequest.ProtoReflect.Descriptor instead.
+func (*GetLatestDeploymentStatusesRequest) Descriptor() ([]byte, []int) {
+	return file_inference_v1_inference_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *GetLatestDeploymentStatusesRequest) GetProject() string {
+	if x != nil {
+		return x.Project
+	}
+	return ""
+}
+
+func (x *GetLatestDeploymentStatusesRequest) GetModelIds() []string {
+	if x != nil {
+		return x.ModelIds
+	}
+	return nil
+}
+
+type GetLatestDeploymentStatusesResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Statuses      map[string]ModelStatus `protobuf:"bytes,1,rep,name=statuses,proto3" json:"statuses,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value,enum=inference.v1.ModelStatus"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetLatestDeploymentStatusesResponse) Reset() {
+	*x = GetLatestDeploymentStatusesResponse{}
+	mi := &file_inference_v1_inference_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetLatestDeploymentStatusesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetLatestDeploymentStatusesResponse) ProtoMessage() {}
+
+func (x *GetLatestDeploymentStatusesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_inference_v1_inference_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetLatestDeploymentStatusesResponse.ProtoReflect.Descriptor instead.
+func (*GetLatestDeploymentStatusesResponse) Descriptor() ([]byte, []int) {
+	return file_inference_v1_inference_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *GetLatestDeploymentStatusesResponse) GetStatuses() map[string]ModelStatus {
+	if x != nil {
+		return x.Statuses
+	}
+	return nil
+}
+
 var File_inference_v1_inference_proto protoreflect.FileDescriptor
 
 const file_inference_v1_inference_proto_rawDesc = "" +
@@ -1054,7 +1150,15 @@ const file_inference_v1_inference_proto_rawDesc = "" +
 	"\x0fnext_page_token\x18\x03 \x01(\tR\rnextPageToken\"\x80\x01\n" +
 	"\x1aListAllDeploymentsResponse\x12:\n" +
 	"\vdeployments\x18\x01 \x03(\v2\x18.inference.v1.DeploymentR\vdeployments\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken*\xfc\x01\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"[\n" +
+	"\"GetLatestDeploymentStatusesRequest\x12\x18\n" +
+	"\aproject\x18\x01 \x01(\tR\aproject\x12\x1b\n" +
+	"\tmodel_ids\x18\x02 \x03(\tR\bmodelIds\"\xda\x01\n" +
+	"#GetLatestDeploymentStatusesResponse\x12[\n" +
+	"\bstatuses\x18\x01 \x03(\v2?.inference.v1.GetLatestDeploymentStatusesResponse.StatusesEntryR\bstatuses\x1aV\n" +
+	"\rStatusesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12/\n" +
+	"\x05value\x18\x02 \x01(\x0e2\x19.inference.v1.ModelStatusR\x05value:\x028\x01*\xfc\x01\n" +
 	"\vModelStatus\x12\x1c\n" +
 	"\x18MODEL_STATUS_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14MODEL_STATUS_RUNNING\x10\x01\x12\x18\n" +
@@ -1064,14 +1168,15 @@ const file_inference_v1_inference_proto_rawDesc = "" +
 	"\x14MODEL_STATUS_PENDING\x10\x05\x12\x19\n" +
 	"\x15MODEL_STATUS_STARTING\x10\x06\x12\x17\n" +
 	"\x13MODEL_STATUS_FAILED\x10\a\x12\x18\n" +
-	"\x14MODEL_STATUS_UNKNOWN\x10\b2\xea\x04\n" +
+	"\x14MODEL_STATUS_UNKNOWN\x10\b2\xef\x05\n" +
 	"\x10InferenceService\x12^\n" +
 	"\x0fStartDeployment\x12$.inference.v1.StartDeploymentRequest\x1a%.inference.v1.StartDeploymentResponse\x12[\n" +
 	"\x0eStopDeployment\x12#.inference.v1.StopDeploymentRequest\x1a$.inference.v1.StopDeploymentResponse\x12d\n" +
 	"\x11GetDeploymentByID\x12&.inference.v1.GetDeploymentByIDRequest\x1a'.inference.v1.GetDeploymentByIDResponse\x12j\n" +
 	"\x13GetDeploymentByName\x12(.inference.v1.GetDeploymentByNameRequest\x1a).inference.v1.GetDeploymentByNameResponse\x12^\n" +
 	"\x0fListDeployments\x12$.inference.v1.ListDeploymentsRequest\x1a%.inference.v1.ListDeploymentsResponse\x12g\n" +
-	"\x12ListAllDeployments\x12'.inference.v1.ListAllDeploymentsRequest\x1a(.inference.v1.ListAllDeploymentsResponseBCZAgithub.com/jur4ikoff/internal-api/gen/go/inference/v1;inferencev1b\x06proto3"
+	"\x12ListAllDeployments\x12'.inference.v1.ListAllDeploymentsRequest\x1a(.inference.v1.ListAllDeploymentsResponse\x12\x82\x01\n" +
+	"\x1bGetLatestDeploymentStatuses\x120.inference.v1.GetLatestDeploymentStatusesRequest\x1a1.inference.v1.GetLatestDeploymentStatusesResponseBCZAgithub.com/jur4ikoff/internal-api/gen/go/inference/v1;inferencev1b\x06proto3"
 
 var (
 	file_inference_v1_inference_proto_rawDescOnce sync.Once
@@ -1086,33 +1191,36 @@ func file_inference_v1_inference_proto_rawDescGZIP() []byte {
 }
 
 var file_inference_v1_inference_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_inference_v1_inference_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_inference_v1_inference_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
 var file_inference_v1_inference_proto_goTypes = []any{
-	(ModelStatus)(0),                    // 0: inference.v1.ModelStatus
-	(*ModelState)(nil),                  // 1: inference.v1.ModelState
-	(*Deployment)(nil),                  // 2: inference.v1.Deployment
-	(*StartDeploymentRequest)(nil),      // 3: inference.v1.StartDeploymentRequest
-	(*DeploymentSpec)(nil),              // 4: inference.v1.DeploymentSpec
-	(*HuggingFaceProvider)(nil),         // 5: inference.v1.HuggingFaceProvider
-	(*StartDeploymentResponse)(nil),     // 6: inference.v1.StartDeploymentResponse
-	(*StopDeploymentRequest)(nil),       // 7: inference.v1.StopDeploymentRequest
-	(*StopDeploymentResponse)(nil),      // 8: inference.v1.StopDeploymentResponse
-	(*GetDeploymentByIDRequest)(nil),    // 9: inference.v1.GetDeploymentByIDRequest
-	(*GetDeploymentByIDResponse)(nil),   // 10: inference.v1.GetDeploymentByIDResponse
-	(*GetDeploymentByNameRequest)(nil),  // 11: inference.v1.GetDeploymentByNameRequest
-	(*GetDeploymentByNameResponse)(nil), // 12: inference.v1.GetDeploymentByNameResponse
-	(*ListDeploymentsRequest)(nil),      // 13: inference.v1.ListDeploymentsRequest
-	(*ListDeploymentsResponse)(nil),     // 14: inference.v1.ListDeploymentsResponse
-	(*ListAllDeploymentsRequest)(nil),   // 15: inference.v1.ListAllDeploymentsRequest
-	(*ListAllDeploymentsResponse)(nil),  // 16: inference.v1.ListAllDeploymentsResponse
-	(*timestamppb.Timestamp)(nil),       // 17: google.protobuf.Timestamp
+	(ModelStatus)(0),                            // 0: inference.v1.ModelStatus
+	(*ModelState)(nil),                          // 1: inference.v1.ModelState
+	(*Deployment)(nil),                          // 2: inference.v1.Deployment
+	(*StartDeploymentRequest)(nil),              // 3: inference.v1.StartDeploymentRequest
+	(*DeploymentSpec)(nil),                      // 4: inference.v1.DeploymentSpec
+	(*HuggingFaceProvider)(nil),                 // 5: inference.v1.HuggingFaceProvider
+	(*StartDeploymentResponse)(nil),             // 6: inference.v1.StartDeploymentResponse
+	(*StopDeploymentRequest)(nil),               // 7: inference.v1.StopDeploymentRequest
+	(*StopDeploymentResponse)(nil),              // 8: inference.v1.StopDeploymentResponse
+	(*GetDeploymentByIDRequest)(nil),            // 9: inference.v1.GetDeploymentByIDRequest
+	(*GetDeploymentByIDResponse)(nil),           // 10: inference.v1.GetDeploymentByIDResponse
+	(*GetDeploymentByNameRequest)(nil),          // 11: inference.v1.GetDeploymentByNameRequest
+	(*GetDeploymentByNameResponse)(nil),         // 12: inference.v1.GetDeploymentByNameResponse
+	(*ListDeploymentsRequest)(nil),              // 13: inference.v1.ListDeploymentsRequest
+	(*ListDeploymentsResponse)(nil),             // 14: inference.v1.ListDeploymentsResponse
+	(*ListAllDeploymentsRequest)(nil),           // 15: inference.v1.ListAllDeploymentsRequest
+	(*ListAllDeploymentsResponse)(nil),          // 16: inference.v1.ListAllDeploymentsResponse
+	(*GetLatestDeploymentStatusesRequest)(nil),  // 17: inference.v1.GetLatestDeploymentStatusesRequest
+	(*GetLatestDeploymentStatusesResponse)(nil), // 18: inference.v1.GetLatestDeploymentStatusesResponse
+	nil,                           // 19: inference.v1.GetLatestDeploymentStatusesResponse.StatusesEntry
+	(*timestamppb.Timestamp)(nil), // 20: google.protobuf.Timestamp
 }
 var file_inference_v1_inference_proto_depIdxs = []int32{
 	0,  // 0: inference.v1.ModelState.status:type_name -> inference.v1.ModelStatus
 	0,  // 1: inference.v1.Deployment.status:type_name -> inference.v1.ModelStatus
 	4,  // 2: inference.v1.Deployment.spec:type_name -> inference.v1.DeploymentSpec
-	17, // 3: inference.v1.Deployment.started_at:type_name -> google.protobuf.Timestamp
-	17, // 4: inference.v1.Deployment.updated_at:type_name -> google.protobuf.Timestamp
+	20, // 3: inference.v1.Deployment.started_at:type_name -> google.protobuf.Timestamp
+	20, // 4: inference.v1.Deployment.updated_at:type_name -> google.protobuf.Timestamp
 	4,  // 5: inference.v1.StartDeploymentRequest.spec:type_name -> inference.v1.DeploymentSpec
 	5,  // 6: inference.v1.DeploymentSpec.provider_hugging_face:type_name -> inference.v1.HuggingFaceProvider
 	1,  // 7: inference.v1.StartDeploymentResponse.state:type_name -> inference.v1.ModelState
@@ -1120,23 +1228,27 @@ var file_inference_v1_inference_proto_depIdxs = []int32{
 	2,  // 9: inference.v1.GetDeploymentByNameResponse.deployment:type_name -> inference.v1.Deployment
 	2,  // 10: inference.v1.ListDeploymentsResponse.deployments:type_name -> inference.v1.Deployment
 	2,  // 11: inference.v1.ListAllDeploymentsResponse.deployments:type_name -> inference.v1.Deployment
-	3,  // 12: inference.v1.InferenceService.StartDeployment:input_type -> inference.v1.StartDeploymentRequest
-	7,  // 13: inference.v1.InferenceService.StopDeployment:input_type -> inference.v1.StopDeploymentRequest
-	9,  // 14: inference.v1.InferenceService.GetDeploymentByID:input_type -> inference.v1.GetDeploymentByIDRequest
-	11, // 15: inference.v1.InferenceService.GetDeploymentByName:input_type -> inference.v1.GetDeploymentByNameRequest
-	13, // 16: inference.v1.InferenceService.ListDeployments:input_type -> inference.v1.ListDeploymentsRequest
-	15, // 17: inference.v1.InferenceService.ListAllDeployments:input_type -> inference.v1.ListAllDeploymentsRequest
-	6,  // 18: inference.v1.InferenceService.StartDeployment:output_type -> inference.v1.StartDeploymentResponse
-	8,  // 19: inference.v1.InferenceService.StopDeployment:output_type -> inference.v1.StopDeploymentResponse
-	10, // 20: inference.v1.InferenceService.GetDeploymentByID:output_type -> inference.v1.GetDeploymentByIDResponse
-	12, // 21: inference.v1.InferenceService.GetDeploymentByName:output_type -> inference.v1.GetDeploymentByNameResponse
-	14, // 22: inference.v1.InferenceService.ListDeployments:output_type -> inference.v1.ListDeploymentsResponse
-	16, // 23: inference.v1.InferenceService.ListAllDeployments:output_type -> inference.v1.ListAllDeploymentsResponse
-	18, // [18:24] is the sub-list for method output_type
-	12, // [12:18] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	19, // 12: inference.v1.GetLatestDeploymentStatusesResponse.statuses:type_name -> inference.v1.GetLatestDeploymentStatusesResponse.StatusesEntry
+	0,  // 13: inference.v1.GetLatestDeploymentStatusesResponse.StatusesEntry.value:type_name -> inference.v1.ModelStatus
+	3,  // 14: inference.v1.InferenceService.StartDeployment:input_type -> inference.v1.StartDeploymentRequest
+	7,  // 15: inference.v1.InferenceService.StopDeployment:input_type -> inference.v1.StopDeploymentRequest
+	9,  // 16: inference.v1.InferenceService.GetDeploymentByID:input_type -> inference.v1.GetDeploymentByIDRequest
+	11, // 17: inference.v1.InferenceService.GetDeploymentByName:input_type -> inference.v1.GetDeploymentByNameRequest
+	13, // 18: inference.v1.InferenceService.ListDeployments:input_type -> inference.v1.ListDeploymentsRequest
+	15, // 19: inference.v1.InferenceService.ListAllDeployments:input_type -> inference.v1.ListAllDeploymentsRequest
+	17, // 20: inference.v1.InferenceService.GetLatestDeploymentStatuses:input_type -> inference.v1.GetLatestDeploymentStatusesRequest
+	6,  // 21: inference.v1.InferenceService.StartDeployment:output_type -> inference.v1.StartDeploymentResponse
+	8,  // 22: inference.v1.InferenceService.StopDeployment:output_type -> inference.v1.StopDeploymentResponse
+	10, // 23: inference.v1.InferenceService.GetDeploymentByID:output_type -> inference.v1.GetDeploymentByIDResponse
+	12, // 24: inference.v1.InferenceService.GetDeploymentByName:output_type -> inference.v1.GetDeploymentByNameResponse
+	14, // 25: inference.v1.InferenceService.ListDeployments:output_type -> inference.v1.ListDeploymentsResponse
+	16, // 26: inference.v1.InferenceService.ListAllDeployments:output_type -> inference.v1.ListAllDeploymentsResponse
+	18, // 27: inference.v1.InferenceService.GetLatestDeploymentStatuses:output_type -> inference.v1.GetLatestDeploymentStatusesResponse
+	21, // [21:28] is the sub-list for method output_type
+	14, // [14:21] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_inference_v1_inference_proto_init() }
@@ -1150,7 +1262,7 @@ func file_inference_v1_inference_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_inference_v1_inference_proto_rawDesc), len(file_inference_v1_inference_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   16,
+			NumMessages:   19,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -23,6 +23,7 @@ type ModelRuntime interface {
 	Start(ctx context.Context, model domain.Model) error
 	CreateDeployment(context.Context, domain.Model) (domain.Deployment, error)
 	GetDeployment(context.Context, domain.Model) (domain.Deployment, error)
+	GetLatestDeploymentStatuses(context.Context, string, []string) (map[string]string, error)
 	GetDeploymentsHistory(context.Context, string) ([]domain.Deployment, error)
 	GetActiveDeployments(context.Context, string) ([]domain.Deployment, error)
 	StopDeployment(context.Context, domain.Deployment) error

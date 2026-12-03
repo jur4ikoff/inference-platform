@@ -90,6 +90,20 @@ func (r *GRPCModelRuntime) StopDeployment(ctx context.Context, deployment domain
 	return deploymentRuntimeError(err)
 }
 
+func (r *GRPCModelRuntime) GetLatestDeploymentStatuses(ctx context.Context, project string, ids []string) (map[string]string, error) {
+	response, err := r.client.GetLatestDeploymentStatuses(ctx, &inferencev1.GetLatestDeploymentStatusesRequest{
+		Project: project, ModelIds: ids,
+	})
+	if err != nil {
+		return nil, runtimeError(err)
+	}
+	statuses := make(map[string]string, len(response.GetStatuses()))
+	for id, value := range response.GetStatuses() {
+		statuses[id] = deploymentStatus(value)
+	}
+	return statuses, nil
+}
+
 func (r *GRPCModelRuntime) GetDeploymentsHistory(ctx context.Context, project string) ([]domain.Deployment, error) {
 	deployments := make([]domain.Deployment, 0)
 	seen := make(map[string]bool)

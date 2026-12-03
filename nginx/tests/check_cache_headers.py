@@ -57,10 +57,9 @@ class CacheHeadersTest(unittest.TestCase):
         paths = (
             (8000, "/"), (8000, "/management"), (8000, "/status"),
             (8000, "/status/data"), (8000, "/health"), (8000, "/ready"),
-            (8000, "/admin"), (8000, "/api/v1/projects/ml/models"),
+            (8000, "/api/v1/projects/ml/models"),
             (8000, "/api/v1/openapi-model.json"),
             (8000, "/static/management.html"), (8000, "/static/does-not-exist.css"),
-            (8083, "/admin/"),
         )
         for port, path in paths:
             with self.subTest(port=port, path=path):

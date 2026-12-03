@@ -6,7 +6,7 @@ USER_SERVICE := user-service
 MODEL_SERVICE := model-service
 INFERENCE_SERVICE := inference-service
 INFRA_SERVICES := loki tempo otel-collector alloy prometheus grafana
-APPLICATION_SERVICES := $(USER_SERVICE) $(MODEL_SERVICE) $(INFERENCE_SERVICE) nginx adminer observability-service
+APPLICATION_SERVICES := $(USER_SERVICE) $(MODEL_SERVICE) $(INFERENCE_SERVICE) nginx observability-service
 BUF := docker run --rm -v "$(CURDIR)/internal-api:/workspace" -w /workspace bufbuild/buf:1.61.0
 SQLC := docker run --rm -v "$(CURDIR):/src" -w /src sqlc/sqlc:1.31.1
 PREK ?= prek
@@ -50,6 +50,7 @@ help: ## Показать доступные команды
 		'  generate-mocks      Сгенерировать тестовые моки inference-service' \
 		'  test-repository-integration  Интеграционные тесты репозиториев с PostgreSQL' \
 		'  test-pipeline           unit → integration → E2E в Docker' \
+		'  benchmark-load         Нагрузочный тест сценария разработчика Lab 4' \
 		'  benchmark-transport    Сравнить чтение, запись и листинг по gRPC и HTTP' \
 		'  test-integration    Интеграционные тесты сервисов с PostgreSQL' \
 		'  test-shuffle        Запустить unit-тесты в случайном порядке' \
@@ -223,7 +224,10 @@ test-unit-allure: ## Запустить unit-тесты, собрать и от�
 	@status=0; $(MAKE) test-unit || status=$$?; \
 	$(MAKE) allure-open ALLURE_RESULTS=unit || status=1; exit $$status
 
-.PHONY: test-pipeline test-integration benchmark-transport
+.PHONY: test-pipeline test-integration benchmark-transport benchmark-load
+
+benchmark-load: ## Запустить нагрузочный тест Lab 4 через основной NGINX
+	python3 stress-test/run.py $(ARGS)
 
 benchmark-transport: ## Микробенчмарк операций с deployment по gRPC и HTTP
 	python3 infra/testing/transport/run.py

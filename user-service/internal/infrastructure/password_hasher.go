@@ -1,14 +1,16 @@
 package infrastructure
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
+	"time"
 
+	"github.com/jur4ikoff/user-service/internal/service"
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -26,44 +28,62 @@ var errInvalidPasswordHash = errors.New("invalid password hash")
 // PasswordHasher uses Argon2id for new hashes. The bounded semaphore prevents
 // password endpoints from turning unbounded requests into unbounded memory use.
 type PasswordHasher struct {
-	work      chan struct{}
-	dummy     sync.Once
-	dummyHash string
+	work    chan struct{}
+	waiting chan struct{}
+	wait    time.Duration
+	params  argonParams
+	fast    bool
 }
 
-// NewPasswordHasher creates a hasher with a finite work queue. The argument is
-// retained as a single setting so local callers do not need to know Argon2
-// parameters; it is clamped to a small safe range.
+// NewPasswordHasher creates a hasher for callers that do not configure a queue.
 func NewPasswordHasher(workers int) *PasswordHasher {
-	if workers < 1 {
-		workers = 1
-	}
-	if workers > 8 {
-		workers = 8
-	}
-	return &PasswordHasher{work: make(chan struct{}, workers)}
+	return NewPasswordHasherWithQueue(min(max(workers, 1), 8), 32, 3*time.Second, false)
 }
 
-func (h *PasswordHasher) Hash(password string) (string, error) {
-	if err := h.acquire(); err != nil {
+func NewPasswordHasherWithQueue(workers, queueSize int, wait time.Duration, localFast bool) *PasswordHasher {
+	params := argonParams{memory: argonMemoryKiB, iterations: argonIterations, parallelism: argonParallelism}
+	if localFast {
+		params.memory = 8 * 1024
+		params.iterations = 1
+	}
+	return &PasswordHasher{
+		work:    make(chan struct{}, workers),
+		waiting: make(chan struct{}, queueSize),
+		wait:    wait,
+		params:  params,
+		fast:    localFast,
+	}
+}
+
+func (h *PasswordHasher) Hash(ctx context.Context, password string) (string, error) {
+	if err := h.acquire(ctx); err != nil {
 		return "", err
 	}
 	defer h.release()
-	return hashArgon2id(password)
+	salt := make([]byte, saltLength)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	key := argon2.IDKey([]byte(password), salt, h.params.memory, h.params.iterations, h.params.parallelism, keyLength)
+	return h.params.encode(salt, key), nil
 }
 
-func (h *PasswordHasher) Compare(encoded, password string) error {
+func (h *PasswordHasher) Compare(ctx context.Context, encoded, password string) error {
 	if strings.HasPrefix(encoded, "$2") {
 		if len([]byte(password)) > 72 {
 			return errInvalidPasswordHash
 		}
+		if err := h.acquire(ctx); err != nil {
+			return err
+		}
+		defer h.release()
 		return bcrypt.CompareHashAndPassword([]byte(encoded), []byte(password))
 	}
 	params, salt, expected, err := parseArgon2id(encoded)
 	if err != nil {
 		return errInvalidPasswordHash
 	}
-	if err := h.acquire(); err != nil {
+	if err := h.acquire(ctx); err != nil {
 		return err
 	}
 	defer h.release()
@@ -75,39 +95,59 @@ func (h *PasswordHasher) Compare(encoded, password string) error {
 }
 
 func (h *PasswordHasher) NeedsRehash(encoded string) bool {
+	if h.fast {
+		return false
+	}
 	params, _, _, err := parseArgon2id(encoded)
-	return err != nil || params.memory != argonMemoryKiB || params.iterations != argonIterations || params.parallelism != argonParallelism
+	return err != nil || params != h.params
 }
 
-// DummyHash is generated with the same working parameters as a real password
-// and is used for unknown accounts.
+// DummyHash encodes public placeholder bytes with the current Argon2id costs.
+// Checking it costs the same as checking a new account's hash.
 func (h *PasswordHasher) DummyHash() string {
-	h.dummy.Do(func() { h.dummyHash, _ = h.Hash("not-a-user-password") })
-	return h.dummyHash
+	return h.params.encode(make([]byte, saltLength), make([]byte, keyLength))
 }
 
-func (h *PasswordHasher) acquire() error {
+func (h *PasswordHasher) acquire(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	select {
 	case h.work <- struct{}{}:
 		return nil
 	default:
-		return errors.New("password hash queue is full")
+	}
+	select {
+	case h.waiting <- struct{}{}:
+		defer func() { <-h.waiting }()
+	default:
+		return service.ErrPasswordWorkBusy
+	}
+	timer := time.NewTimer(h.wait)
+	defer timer.Stop()
+	select {
+	case h.work <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			h.release()
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return service.ErrPasswordWorkBusy
 	}
 }
 func (h *PasswordHasher) release() { <-h.work }
 
-func hashArgon2id(password string) (string, error) {
-	salt := make([]byte, saltLength)
-	if _, err := rand.Read(salt); err != nil {
-		return "", err
-	}
-	key := argon2.IDKey([]byte(password), salt, argonMemoryKiB, argonIterations, argonParallelism, keyLength)
-	return fmt.Sprintf("$argon2id$v=19$m=%d,t=%d,p=%d$%s$%s", argonMemoryKiB, argonIterations, argonParallelism, base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key)), nil
-}
-
 type argonParams struct {
 	memory, iterations uint32
 	parallelism        uint8
+}
+
+func (p argonParams) encode(salt, key []byte) string {
+	return fmt.Sprintf("$argon2id$v=19$m=%d,t=%d,p=%d$%s$%s", p.memory, p.iterations, p.parallelism,
+		base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key))
 }
 
 func parseArgon2id(encoded string) (argonParams, []byte, []byte, error) {

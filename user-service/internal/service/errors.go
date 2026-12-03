@@ -9,6 +9,7 @@ var (
 	ErrForbidden          = errors.New("forbidden")
 	ErrInvalidInput       = errors.New("invalid input")
 	ErrInvalidCredentials = errors.New("invalid credentials")
+	ErrPasswordWorkBusy   = errors.New("password verification capacity exhausted")
 	ErrInvalidToken       = errors.New("invalid token")
 )
 

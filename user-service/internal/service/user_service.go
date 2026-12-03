@@ -105,7 +105,7 @@ func (s *UserService) Register(ctx context.Context, input RegisterInput) (_ Regi
 		return RegisteredUser{}, ErrInvalidInput
 	}
 
-	hash, err := s.hasher.Hash(input.Password)
+	hash, err := s.hasher.Hash(ctx, input.Password)
 	if err != nil {
 		return RegisteredUser{}, err
 	}
@@ -157,21 +157,22 @@ func (s *UserService) Login(ctx context.Context, input LoginInput) (_ AccessToke
 	}
 
 	user, err := s.users.FindByLogin(ctx, login)
-	if err != nil {
-		if errors.Is(err, domain.ErrUserNotFound) {
-			dummy := dummyPasswordHash
-			if source, ok := s.hasher.(interface{ DummyHash() string }); ok {
-				dummy = source.DummyHash()
-			}
-			_ = s.hasher.Compare(dummy, input.Password)
-
-			return AccessToken{}, ErrInvalidCredentials
-		}
-
+	missing := errors.Is(err, domain.ErrUserNotFound)
+	if err != nil && !missing {
 		return AccessToken{}, err
 	}
-
-	if err := s.hasher.Compare(user.PasswordHash, input.Password); err != nil {
+	hash := user.PasswordHash
+	if missing {
+		hash = dummyPasswordHash
+		if source, ok := s.hasher.(interface{ DummyHash() string }); ok {
+			hash = source.DummyHash()
+		}
+	}
+	compareErr := s.hasher.Compare(ctx, hash, input.Password)
+	if errors.Is(compareErr, ErrPasswordWorkBusy) || errors.Is(compareErr, context.Canceled) || errors.Is(compareErr, context.DeadlineExceeded) {
+		return AccessToken{}, compareErr
+	}
+	if missing || compareErr != nil {
 		return AccessToken{}, ErrInvalidCredentials
 	}
 	logger := log.Ctx(ctx).With().Str("username", user.Login).Logger()
@@ -189,7 +190,7 @@ func (s *UserService) Login(ctx context.Context, input LoginInput) (_ AccessToke
 		}
 	}
 	if rehasher, ok := s.hasher.(interface{ NeedsRehash(string) bool }); ok && rehasher.NeedsRehash(user.PasswordHash) {
-		freshHash, hashErr := s.hasher.Hash(input.Password)
+		freshHash, hashErr := s.hasher.Hash(ctx, input.Password)
 		if hashErr != nil {
 			return AccessToken{}, hashErr
 		}
@@ -303,7 +304,7 @@ func (s *UserService) UpdateUser(ctx context.Context, id domain.UserID, input Up
 		if !validPassword(*input.Password) {
 			return RegisteredUser{}, ErrInvalidInput
 		}
-		hash, err := s.hasher.Hash(*input.Password)
+		hash, err := s.hasher.Hash(ctx, *input.Password)
 		if err != nil {
 			return RegisteredUser{}, err
 		}

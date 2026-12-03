@@ -35,6 +35,17 @@ FROM deployments
 ORDER BY created_at DESC NULLS LAST, id DESC
 LIMIT sqlc.arg(page_limit)::integer OFFSET sqlc.arg(page_offset)::integer;
 
+-- name: GetLatestDeploymentStatuses :many
+SELECT m.model_id::uuid AS model_id, COALESCE(latest.status, 'STOPPED')::text AS status
+FROM unnest(sqlc.arg(model_ids)::uuid[]) AS m(model_id)
+LEFT JOIN LATERAL (
+    SELECT d.status
+    FROM deployments d
+    WHERE d.project = sqlc.arg(project) AND d.model_id = m.model_id
+    ORDER BY d.created_at DESC NULLS LAST, d.id DESC
+    LIMIT 1
+) AS latest ON true;
+
 -- name: GetDeploymentState :one
 SELECT id, container_id, status, project, deployment_name, name FROM deployments WHERE container_id = $1;
 

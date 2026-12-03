@@ -35,7 +35,7 @@ func (s *BootstrapAdminService) Create(ctx context.Context, input RegisterInput)
 	if err != nil || firstname == "" || lastname == "" || !validLogin(login) || !validPassword(input.Password) {
 		return RegisteredUser{}, false, ErrInvalidInput
 	}
-	hash, err := s.hasher.Hash(input.Password)
+	hash, err := s.hasher.Hash(ctx, input.Password)
 	if err != nil {
 		return RegisteredUser{}, false, err
 	}

@@ -46,7 +46,10 @@ func TestDeleteRequiresAllDeploymentsStopped(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				allure.Wrap(t, func(allureCtx *allure.Context) {
 					repo := &deleteRepositoryStub{}
-					svc := NewModelService(repo, historyRuntimeStub{history: tc.history, err: tc.runtimeErr})
+					runtime := &testutil.MockModelRuntime{GetDeploymentsHistoryFunc: func(context.Context, string) ([]domain.Deployment, error) {
+						return tc.history, tc.runtimeErr
+					}}
+					svc := NewModelService(repo, runtime)
 					err := svc.Delete(context.Background(), "ml", modelID)
 					if !errors.Is(err, tc.wantErr) || repo.deleted != tc.deleted {
 						allureCtx.Fatalf("error=%v deleted=%v", err, repo.deleted)

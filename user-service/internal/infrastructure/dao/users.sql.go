@@ -72,7 +72,7 @@ func (q *Queries) CountOtherAdmins(ctx context.Context, id pgtype.UUID) (int64, 
 
 const createAdminUser = `-- name: CreateAdminUser :one
 INSERT INTO users (id, email, login, password_hash, platform_role, created_at, updated_at, firstname, lastname)
-VALUES ($1, $2, $3, $4, 'admin', $5, $6, $7, $8) RETURNING id, created_at, updated_at, firstname, lastname, email, login, password_hash, platform_role, auth_version
+VALUES ($1, $2, $3, $4, 'admin', $5, $6, $7, $8) RETURNING id, created_at, updated_at, firstname, lastname, login, email, password_hash, platform_role, auth_version
 `
 
 type CreateAdminUserParams struct {
@@ -104,8 +104,8 @@ func (q *Queries) CreateAdminUser(ctx context.Context, arg CreateAdminUserParams
 		&i.UpdatedAt,
 		&i.Firstname,
 		&i.Lastname,
-		&i.Email,
 		&i.Login,
+		&i.Email,
 		&i.PasswordHash,
 		&i.PlatformRole,
 		&i.AuthVersion,
@@ -114,7 +114,7 @@ func (q *Queries) CreateAdminUser(ctx context.Context, arg CreateAdminUserParams
 }
 
 const createUser = `-- name: CreateUser :one
-INSERT INTO users (id,email,login,password_hash,created_at,updated_at,firstname,lastname) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, created_at, updated_at, firstname, lastname, email, login, password_hash, platform_role, auth_version
+INSERT INTO users (id,email,login,password_hash,created_at,updated_at,firstname,lastname) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, created_at, updated_at, firstname, lastname, login, email, password_hash, platform_role, auth_version
 `
 
 type CreateUserParams struct {
@@ -146,8 +146,8 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.UpdatedAt,
 		&i.Firstname,
 		&i.Lastname,
-		&i.Email,
 		&i.Login,
+		&i.Email,
 		&i.PasswordHash,
 		&i.PlatformRole,
 		&i.AuthVersion,
@@ -168,7 +168,7 @@ func (q *Queries) DeleteUser(ctx context.Context, id pgtype.UUID) (int64, error)
 }
 
 const findUserByEmail = `-- name: FindUserByEmail :one
-SELECT id, created_at, updated_at, firstname, lastname, email, password_hash, platform_role, auth_version FROM users WHERE lower(email) = lower($1)
+SELECT id, created_at, updated_at, firstname, lastname, login, email, password_hash, platform_role, auth_version FROM users WHERE lower(email) = lower($1)
 `
 
 func (q *Queries) FindUserByEmail(ctx context.Context, lower string) (User, error) {
@@ -180,6 +180,7 @@ func (q *Queries) FindUserByEmail(ctx context.Context, lower string) (User, erro
 		&i.UpdatedAt,
 		&i.Firstname,
 		&i.Lastname,
+		&i.Login,
 		&i.Email,
 		&i.PasswordHash,
 		&i.PlatformRole,
@@ -188,19 +189,8 @@ func (q *Queries) FindUserByEmail(ctx context.Context, lower string) (User, erro
 	return i, err
 }
 
-const findUserByLogin = `-- name: FindUserByLogin :one
-SELECT id, created_at, updated_at, firstname, lastname, email, login, password_hash, platform_role, auth_version FROM users WHERE lower(login) = lower($1)
-`
-
-func (q *Queries) FindUserByLogin(ctx context.Context, lower string) (User, error) {
-	row := q.db.QueryRow(ctx, findUserByLogin, lower)
-	var i User
-	err := row.Scan(&i.ID, &i.CreatedAt, &i.UpdatedAt, &i.Firstname, &i.Lastname, &i.Email, &i.Login, &i.PasswordHash, &i.PlatformRole, &i.AuthVersion)
-	return i, err
-}
-
 const findUserByEmailForUpdate = `-- name: FindUserByEmailForUpdate :one
-SELECT id, created_at, updated_at, firstname, lastname, email, password_hash, platform_role, auth_version FROM users WHERE lower(email) = lower($1) FOR UPDATE
+SELECT id, created_at, updated_at, firstname, lastname, login, email, password_hash, platform_role, auth_version FROM users WHERE lower(email) = lower($1) FOR UPDATE
 `
 
 func (q *Queries) FindUserByEmailForUpdate(ctx context.Context, lower string) (User, error) {
@@ -212,6 +202,29 @@ func (q *Queries) FindUserByEmailForUpdate(ctx context.Context, lower string) (U
 		&i.UpdatedAt,
 		&i.Firstname,
 		&i.Lastname,
+		&i.Login,
+		&i.Email,
+		&i.PasswordHash,
+		&i.PlatformRole,
+		&i.AuthVersion,
+	)
+	return i, err
+}
+
+const findUserByLogin = `-- name: FindUserByLogin :one
+SELECT id, created_at, updated_at, firstname, lastname, login, email, password_hash, platform_role, auth_version FROM users WHERE lower(login) = lower($1)
+`
+
+func (q *Queries) FindUserByLogin(ctx context.Context, lower string) (User, error) {
+	row := q.db.QueryRow(ctx, findUserByLogin, lower)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Firstname,
+		&i.Lastname,
+		&i.Login,
 		&i.Email,
 		&i.PasswordHash,
 		&i.PlatformRole,
@@ -238,7 +251,7 @@ func (q *Queries) GetAuthState(ctx context.Context, id pgtype.UUID) (GetAuthStat
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, created_at, updated_at, firstname, lastname, email, password_hash, platform_role, auth_version FROM users WHERE id = $1
+SELECT id, created_at, updated_at, firstname, lastname, login, email, password_hash, platform_role, auth_version FROM users WHERE id = $1
 `
 
 func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (User, error) {
@@ -250,6 +263,7 @@ func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (User, error)
 		&i.UpdatedAt,
 		&i.Firstname,
 		&i.Lastname,
+		&i.Login,
 		&i.Email,
 		&i.PasswordHash,
 		&i.PlatformRole,
@@ -450,7 +464,7 @@ func (q *Queries) UpdatePasswordHashIfCurrent(ctx context.Context, arg UpdatePas
 }
 
 const updatePlatformRole = `-- name: UpdatePlatformRole :one
-UPDATE users SET platform_role = $2, auth_version = auth_version + 1, updated_at = $3 WHERE id = $1 RETURNING id, created_at, updated_at, firstname, lastname, email, password_hash, platform_role, auth_version
+UPDATE users SET platform_role = $2, auth_version = auth_version + 1, updated_at = $3 WHERE id = $1 RETURNING id, created_at, updated_at, firstname, lastname, login, email, password_hash, platform_role, auth_version
 `
 
 type UpdatePlatformRoleParams struct {
@@ -468,6 +482,7 @@ func (q *Queries) UpdatePlatformRole(ctx context.Context, arg UpdatePlatformRole
 		&i.UpdatedAt,
 		&i.Firstname,
 		&i.Lastname,
+		&i.Login,
 		&i.Email,
 		&i.PasswordHash,
 		&i.PlatformRole,
@@ -477,7 +492,7 @@ func (q *Queries) UpdatePlatformRole(ctx context.Context, arg UpdatePlatformRole
 }
 
 const updateUser = `-- name: UpdateUser :one
-UPDATE users SET email=COALESCE($1,email), password_hash=COALESCE($2,password_hash), firstname=COALESCE($3,firstname), lastname=COALESCE($4,lastname), updated_at=$5, auth_version=auth_version + CASE WHEN $1::text IS NOT NULL OR $2::text IS NOT NULL THEN 1 ELSE 0 END WHERE id=$6 RETURNING id, created_at, updated_at, firstname, lastname, email, password_hash, platform_role, auth_version
+UPDATE users SET email=COALESCE($1,email), password_hash=COALESCE($2,password_hash), firstname=COALESCE($3,firstname), lastname=COALESCE($4,lastname), updated_at=$5, auth_version=auth_version + CASE WHEN $1::text IS NOT NULL OR $2::text IS NOT NULL THEN 1 ELSE 0 END WHERE id=$6 RETURNING id, created_at, updated_at, firstname, lastname, login, email, password_hash, platform_role, auth_version
 `
 
 type UpdateUserParams struct {
@@ -505,6 +520,7 @@ func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, e
 		&i.UpdatedAt,
 		&i.Firstname,
 		&i.Lastname,
+		&i.Login,
 		&i.Email,
 		&i.PasswordHash,
 		&i.PlatformRole,

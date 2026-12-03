@@ -69,7 +69,7 @@ func registerAuthRoutes(api huma.API, authHandler *handler.AuthHandler) {
 		Summary:       "Регистрация пользователя",
 		Tags:          []string{"Auth"},
 		DefaultStatus: http.StatusCreated,
-		Errors:        []int{http.StatusBadRequest, http.StatusConflict, http.StatusInternalServerError},
+		Errors:        []int{http.StatusBadRequest, http.StatusConflict, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}, authHandler.Register)
 
 	huma.Register(api, huma.Operation{
@@ -78,6 +78,7 @@ func registerAuthRoutes(api huma.API, authHandler *handler.AuthHandler) {
 		Path:        apiPrefix + "/auth/login",
 		Summary:     "Вход пользователя",
 		Tags:        []string{"Auth"},
+		Errors:      []int{http.StatusUnauthorized, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}, authHandler.Login)
 
 	huma.Register(api, huma.Operation{

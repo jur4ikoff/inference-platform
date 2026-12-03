@@ -98,6 +98,33 @@ func (h *Handler) ListAllDeployments(ctx context.Context, request *inferencev1.L
 	return &inferencev1.ListAllDeploymentsResponse{Deployments: deploymentResponses(page.Deployments), NextPageToken: page.NextPageToken}, nil
 }
 
+func (h *Handler) GetLatestDeploymentStatuses(ctx context.Context, request *inferencev1.GetLatestDeploymentStatusesRequest) (*inferencev1.GetLatestDeploymentStatusesResponse, error) {
+	project := strings.TrimSpace(request.GetProject())
+	if project == "" {
+		return nil, status.Error(codes.InvalidArgument, "project is required")
+	}
+	if len(request.GetModelIds()) > 100 {
+		return nil, status.Error(codes.InvalidArgument, "model_ids must contain at most 100 UUIDs")
+	}
+	ids := make([]uuid.UUID, 0, len(request.GetModelIds()))
+	for _, rawID := range request.GetModelIds() {
+		id, err := uuid.Parse(rawID)
+		if err != nil || id == uuid.Nil {
+			return nil, status.Error(codes.InvalidArgument, "model_ids must contain non-zero UUIDs")
+		}
+		ids = append(ids, id)
+	}
+	statuses, err := h.inferenceService.GetLatestDeploymentStatuses(ctx, project, ids)
+	if err != nil {
+		return nil, serviceError(err)
+	}
+	result := make(map[string]inferencev1.ModelStatus, len(statuses))
+	for id, value := range statuses {
+		result[id.String()] = deploymentStatus(value)
+	}
+	return &inferencev1.GetLatestDeploymentStatusesResponse{Statuses: result}, nil
+}
+
 func deploymentResponses(deployments []domain.Deployment) []*inferencev1.Deployment {
 	responses := make([]*inferencev1.Deployment, 0, len(deployments))
 	for _, deployment := range deployments {

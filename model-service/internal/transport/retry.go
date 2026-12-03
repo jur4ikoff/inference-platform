@@ -12,7 +12,9 @@ import (
 // RetryReads retries only known read-only RPCs; deployment creation is never retried here.
 func RetryReads(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 	switch method {
-	case "/inference.v1.InferenceService/ListDeployments", "/inference.v1.InferenceService/ListAllDeployments", "/inference.v1.InferenceService/GetDeploymentByID", "/inference.v1.InferenceService/GetDeploymentByName", "/grpc.health.v1.Health/Check":
+	case "/inference.v1.InferenceService/ListDeployments", "/inference.v1.InferenceService/ListAllDeployments",
+		"/inference.v1.InferenceService/GetLatestDeploymentStatuses", "/inference.v1.InferenceService/GetDeploymentByID",
+		"/inference.v1.InferenceService/GetDeploymentByName", "/grpc.health.v1.Health/Check":
 	default:
 		return invoke(ctx, method, req, reply, cc, opts...)
 	}

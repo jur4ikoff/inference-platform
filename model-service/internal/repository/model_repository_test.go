@@ -170,6 +170,10 @@ func (*runtimeSpy) GetDeployment(context.Context, domain.Model) (domain.Deployme
 	return domain.Deployment{}, nil
 }
 
+func (*runtimeSpy) GetLatestDeploymentStatuses(context.Context, string, []string) (map[string]string, error) {
+	return nil, nil
+}
+
 func (*runtimeSpy) GetDeploymentsHistory(context.Context, string) ([]domain.Deployment, error) {
 	return nil, nil
 }

@@ -127,6 +127,28 @@ func (r *DeploymentRepository) ListAllDeployments(ctx context.Context, offset, l
 	return deploymentsFromRows(rows)
 }
 
+func (r *DeploymentRepository) GetLatestDeploymentStatuses(ctx context.Context, project string, modelIDs []uuid.UUID) (map[uuid.UUID]domain.Status, error) {
+	ids := make([]pgtype.UUID, len(modelIDs))
+	for i, id := range modelIDs {
+		ids[i] = pgtype.UUID{Bytes: id, Valid: true}
+	}
+	rows, err := r.queries.GetLatestDeploymentStatuses(ctx, postgres.GetLatestDeploymentStatusesParams{
+		Project: project, ModelIds: ids,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("get latest deployment statuses: %w", err)
+	}
+	statuses := make(map[uuid.UUID]domain.Status, len(rows))
+	for _, row := range rows {
+		value, err := domain.ParseStatus(row.Status)
+		if err != nil {
+			return nil, fmt.Errorf("decode deployment status: %w", err)
+		}
+		statuses[uuid.UUID(row.ModelID.Bytes)] = value
+	}
+	return statuses, nil
+}
+
 func validatePageBounds(offset, limit int) error {
 	if offset < 0 || offset > math.MaxInt32 || limit < 1 || limit > math.MaxInt32 {
 		return fmt.Errorf("%w: offset and limit must fit PostgreSQL integer bounds", domain.ErrInvalidPagination)

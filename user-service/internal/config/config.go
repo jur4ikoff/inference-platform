@@ -30,6 +30,9 @@ type Config struct {
 	JWTAudience       string
 	AccessTokenTTL    time.Duration
 	PasswordWorkers   int
+	PasswordQueueSize int
+	PasswordQueueWait time.Duration
+	PasswordHashFast  bool
 
 	LogLevel  string
 	Telemetry TelemetryConfig
@@ -72,6 +75,24 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	passwordQueueSize, err := boundedInt("PASSWORD_HASH_QUEUE_SIZE", 1000, 0, 10000)
+	if err != nil {
+		return Config{}, err
+	}
+	passwordQueueWait, err := positiveDuration("PASSWORD_HASH_QUEUE_WAIT", min(8*time.Second, requestTimeout-requestTimeout/5))
+	if err != nil {
+		return Config{}, err
+	}
+	if passwordQueueWait > requestTimeout {
+		return Config{}, errors.New("PASSWORD_HASH_QUEUE_WAIT must not exceed REQUEST_TIMEOUT")
+	}
+	passwordHashFast, err := optionalBool("PASSWORD_HASH_FAST", false)
+	if err != nil {
+		return Config{}, err
+	}
+	if passwordHashFast && environment != "local" {
+		return Config{}, errors.New("PASSWORD_HASH_FAST requires APP_ENV=local")
+	}
 	maxConns, err := boundedInt("DB_MAX_CONNS", 10, 1, 100)
 	if err != nil {
 		return Config{}, err
@@ -100,6 +121,9 @@ func Load() (Config, error) {
 		JWTAudience:       envOrDefault("JWT_AUDIENCE", "inference-platform"),
 		AccessTokenTTL:    accessTokenTTL,
 		PasswordWorkers:   passwordWorkers,
+		PasswordQueueSize: passwordQueueSize,
+		PasswordQueueWait: passwordQueueWait,
+		PasswordHashFast:  passwordHashFast,
 		LogLevel:          envOrDefault("LOG_LEVEL", defaultLogLevel(environment)),
 		Telemetry:         telemetry,
 	}

@@ -3,10 +3,12 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
+	"testing"
+
 	allure "github.com/allure-framework/allure-go/commons/gotest"
 	"github.com/jur4ikoff/model-service/internal/domain"
 	"github.com/jur4ikoff/model-service/internal/testutil"
-	"testing"
 )
 
 type listRepositoryStub struct {
@@ -18,24 +20,24 @@ func (r listRepositoryStub) List(context.Context, string, int, int) ([]domain.Mo
 	return r.models, nil
 }
 
-type historyRuntimeStub struct {
-	ModelRuntime
-	history []domain.Deployment
-	err     error
-}
-
-func (r historyRuntimeStub) GetDeploymentsHistory(context.Context, string) ([]domain.Deployment, error) {
-	return r.history, r.err
-}
-
 // Техника: классы эквивалентности состояний последнего запуска.
-func TestListUsesLatestDeploymentForEachModel(t *testing.T) {
+func TestListRequestsOneBatchForDisplayedModels(t *testing.T) {
 	allure.Wrap(t, func(allureCtx *allure.Context) {
-		repo := listRepositoryStub{models: []domain.Model{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"}}}
-		runtime := historyRuntimeStub{history: []domain.Deployment{{ModelID: "a", Status: "starting"}, {ModelID: "b", Status: "running"}, {ModelID: "a", Status: "failed"}, {ModelID: "c", Status: "stopping"}}}
-		page, err := NewModelService(repo, runtime).List(context.Background(), ListModelsInput{Project: "demo"})
+		repo := listRepositoryStub{models: []domain.Model{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"}, {ID: "next-page"}}}
+		calls := 0
+		runtime := &testutil.MockModelRuntime{GetLatestDeploymentStatusesFunc: func(_ context.Context, project string, ids []string) (map[string]string, error) {
+			calls++
+			if project != "demo" || !slices.Equal(ids, []string{"a", "b", "c", "d"}) {
+				allureCtx.Fatalf("project=%q ids=%v", project, ids)
+			}
+			return map[string]string{"a": "starting", "b": "running", "c": "stopping"}, nil
+		}}
+		page, err := NewModelService(repo, runtime).List(context.Background(), ListModelsInput{Project: "demo", Limit: 4})
 		if err != nil {
 			allureCtx.Fatal(err)
+		}
+		if calls != 1 {
+			allureCtx.Fatalf("got %d status batches, want one", calls)
 		}
 		for id, want := range map[string]string{"a": "starting", "b": "running", "c": "stopping", "d": "stopped"} {
 			if page.Statuses[id] != want {
@@ -49,7 +51,10 @@ func TestListUsesLatestDeploymentForEachModel(t *testing.T) {
 func TestListPropagatesRuntimeFailure(t *testing.T) {
 	allure.Wrap(t, func(allureCtx *allure.Context) {
 		repo := listRepositoryStub{models: []domain.Model{{ID: "a"}}}
-		_, err := NewModelService(repo, historyRuntimeStub{err: ErrRuntimeUnavailable}).List(context.Background(), ListModelsInput{Project: "demo"})
+		runtime := &testutil.MockModelRuntime{GetLatestDeploymentStatusesFunc: func(context.Context, string, []string) (map[string]string, error) {
+			return nil, ErrRuntimeUnavailable
+		}}
+		_, err := NewModelService(repo, runtime).List(context.Background(), ListModelsInput{Project: "demo"})
 		if !errors.Is(err, ErrRuntimeUnavailable) {
 			allureCtx.Fatalf("got %v", err)
 		}
@@ -77,7 +82,9 @@ func TestListModels(t *testing.T) {
 					repo := &testutil.MockModelRepository{ListFunc: func(context.Context, string, int, int) ([]domain.Model, error) {
 						return []domain.Model{model, model}, nil
 					}}
-					runtime := &testutil.MockModelRuntime{GetDeploymentsHistoryFunc: func(context.Context, string) ([]domain.Deployment, error) { return nil, nil }}
+					runtime := &testutil.MockModelRuntime{GetLatestDeploymentStatusesFunc: func(context.Context, string, []string) (map[string]string, error) {
+						return nil, nil
+					}}
 					limit := 1
 					if !valid {
 						limit = 101

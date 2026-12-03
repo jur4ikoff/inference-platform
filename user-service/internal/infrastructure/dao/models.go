@@ -30,6 +30,19 @@ type Deployment struct {
 	DeploymentName string
 	Status         string
 	Spec           []byte
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+}
+
+type DeploymentIdempotency struct {
+	OwnerID        string
+	IdempotencyKey string
+	Project        string
+	ModelID        pgtype.UUID
+	State          string
+	Response       []byte
+	ErrorStatus    pgtype.Int4
+	CreatedAt      pgtype.Timestamptz
 }
 
 type Member struct {
@@ -47,7 +60,6 @@ type Model struct {
 	UpdatedAt   pgtype.Timestamptz
 	Name        string
 	Description string
-	CreatedBy   pgtype.UUID
 	Username    string
 	Project     string
 	Spec        []byte
@@ -87,8 +99,8 @@ type User struct {
 	UpdatedAt    pgtype.Timestamptz
 	Firstname    string
 	Lastname     string
-	Email        string
 	Login        string
+	Email        string
 	PasswordHash string
 	PlatformRole string
 	AuthVersion  int64

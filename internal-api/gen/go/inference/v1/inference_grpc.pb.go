@@ -19,12 +19,13 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	InferenceService_StartDeployment_FullMethodName     = "/inference.v1.InferenceService/StartDeployment"
-	InferenceService_StopDeployment_FullMethodName      = "/inference.v1.InferenceService/StopDeployment"
-	InferenceService_GetDeploymentByID_FullMethodName   = "/inference.v1.InferenceService/GetDeploymentByID"
-	InferenceService_GetDeploymentByName_FullMethodName = "/inference.v1.InferenceService/GetDeploymentByName"
-	InferenceService_ListDeployments_FullMethodName     = "/inference.v1.InferenceService/ListDeployments"
-	InferenceService_ListAllDeployments_FullMethodName  = "/inference.v1.InferenceService/ListAllDeployments"
+	InferenceService_StartDeployment_FullMethodName             = "/inference.v1.InferenceService/StartDeployment"
+	InferenceService_StopDeployment_FullMethodName              = "/inference.v1.InferenceService/StopDeployment"
+	InferenceService_GetDeploymentByID_FullMethodName           = "/inference.v1.InferenceService/GetDeploymentByID"
+	InferenceService_GetDeploymentByName_FullMethodName         = "/inference.v1.InferenceService/GetDeploymentByName"
+	InferenceService_ListDeployments_FullMethodName             = "/inference.v1.InferenceService/ListDeployments"
+	InferenceService_ListAllDeployments_FullMethodName          = "/inference.v1.InferenceService/ListAllDeployments"
+	InferenceService_GetLatestDeploymentStatuses_FullMethodName = "/inference.v1.InferenceService/GetLatestDeploymentStatuses"
 )
 
 // InferenceServiceClient is the client API for InferenceService service.
@@ -37,6 +38,7 @@ type InferenceServiceClient interface {
 	GetDeploymentByName(ctx context.Context, in *GetDeploymentByNameRequest, opts ...grpc.CallOption) (*GetDeploymentByNameResponse, error)
 	ListDeployments(ctx context.Context, in *ListDeploymentsRequest, opts ...grpc.CallOption) (*ListDeploymentsResponse, error)
 	ListAllDeployments(ctx context.Context, in *ListAllDeploymentsRequest, opts ...grpc.CallOption) (*ListAllDeploymentsResponse, error)
+	GetLatestDeploymentStatuses(ctx context.Context, in *GetLatestDeploymentStatusesRequest, opts ...grpc.CallOption) (*GetLatestDeploymentStatusesResponse, error)
 }
 
 type inferenceServiceClient struct {
@@ -107,6 +109,16 @@ func (c *inferenceServiceClient) ListAllDeployments(ctx context.Context, in *Lis
 	return out, nil
 }
 
+func (c *inferenceServiceClient) GetLatestDeploymentStatuses(ctx context.Context, in *GetLatestDeploymentStatusesRequest, opts ...grpc.CallOption) (*GetLatestDeploymentStatusesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetLatestDeploymentStatusesResponse)
+	err := c.cc.Invoke(ctx, InferenceService_GetLatestDeploymentStatuses_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // InferenceServiceServer is the server API for InferenceService service.
 // All implementations must embed UnimplementedInferenceServiceServer
 // for forward compatibility.
@@ -117,6 +129,7 @@ type InferenceServiceServer interface {
 	GetDeploymentByName(context.Context, *GetDeploymentByNameRequest) (*GetDeploymentByNameResponse, error)
 	ListDeployments(context.Context, *ListDeploymentsRequest) (*ListDeploymentsResponse, error)
 	ListAllDeployments(context.Context, *ListAllDeploymentsRequest) (*ListAllDeploymentsResponse, error)
+	GetLatestDeploymentStatuses(context.Context, *GetLatestDeploymentStatusesRequest) (*GetLatestDeploymentStatusesResponse, error)
 	mustEmbedUnimplementedInferenceServiceServer()
 }
 
@@ -144,6 +157,9 @@ func (UnimplementedInferenceServiceServer) ListDeployments(context.Context, *Lis
 }
 func (UnimplementedInferenceServiceServer) ListAllDeployments(context.Context, *ListAllDeploymentsRequest) (*ListAllDeploymentsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListAllDeployments not implemented")
+}
+func (UnimplementedInferenceServiceServer) GetLatestDeploymentStatuses(context.Context, *GetLatestDeploymentStatusesRequest) (*GetLatestDeploymentStatusesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetLatestDeploymentStatuses not implemented")
 }
 func (UnimplementedInferenceServiceServer) mustEmbedUnimplementedInferenceServiceServer() {}
 func (UnimplementedInferenceServiceServer) testEmbeddedByValue()                          {}
@@ -274,6 +290,24 @@ func _InferenceService_ListAllDeployments_Handler(srv interface{}, ctx context.C
 	return interceptor(ctx, in, info, handler)
 }
 
+func _InferenceService_GetLatestDeploymentStatuses_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetLatestDeploymentStatusesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InferenceServiceServer).GetLatestDeploymentStatuses(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InferenceService_GetLatestDeploymentStatuses_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InferenceServiceServer).GetLatestDeploymentStatuses(ctx, req.(*GetLatestDeploymentStatusesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // InferenceService_ServiceDesc is the grpc.ServiceDesc for InferenceService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -304,6 +338,10 @@ var InferenceService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListAllDeployments",
 			Handler:    _InferenceService_ListAllDeployments_Handler,
+		},
+		{
+			MethodName: "GetLatestDeploymentStatuses",
+			Handler:    _InferenceService_GetLatestDeploymentStatuses_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

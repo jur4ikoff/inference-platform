@@ -54,20 +54,19 @@ func (s *ModelService) List(ctx context.Context, input ListModelsInput) (_ Model
 		if s.runtime == nil {
 			return ModelsPage{}, ErrRuntimeUnavailable
 		}
-		deployments, err := s.runtime.GetDeploymentsHistory(ctx, input.Project)
+		ids := make([]string, len(models))
+		for i, model := range models {
+			ids[i] = model.ID
+			page.Statuses[model.ID] = "stopped"
+		}
+		statuses, err := s.runtime.GetLatestDeploymentStatuses(ctx, input.Project, ids)
 		if err != nil {
 			return ModelsPage{}, err
 		}
 		for _, model := range models {
-			page.Statuses[model.ID] = "stopped"
-		}
-		seen := make(map[string]bool, len(models))
-		for _, deployment := range deployments {
-			if _, ok := page.Statuses[deployment.ModelID]; !ok || seen[deployment.ModelID] {
-				continue
+			if value, ok := statuses[model.ID]; ok {
+				page.Statuses[model.ID] = modelStatus(value)
 			}
-			seen[deployment.ModelID] = true
-			page.Statuses[deployment.ModelID] = modelStatus(deployment.Status)
 		}
 	}
 	page.Models = make([]domain.Model, len(models))
@@ -75,7 +74,6 @@ func (s *ModelService) List(ctx context.Context, input ListModelsInput) (_ Model
 	return page, nil
 }
 
-// History is ordered newest first by the runtime.
 func modelStatus(status string) string {
 	switch status {
 	case "pending", "starting":

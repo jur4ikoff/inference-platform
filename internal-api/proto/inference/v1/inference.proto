@@ -13,6 +13,7 @@ service InferenceService {
   rpc GetDeploymentByName(GetDeploymentByNameRequest) returns (GetDeploymentByNameResponse);
   rpc ListDeployments(ListDeploymentsRequest) returns (ListDeploymentsResponse);
   rpc ListAllDeployments(ListAllDeploymentsRequest) returns (ListAllDeploymentsResponse);
+  rpc GetLatestDeploymentStatuses(GetLatestDeploymentStatusesRequest) returns (GetLatestDeploymentStatusesResponse);
 }
 
 enum ModelStatus {
@@ -114,4 +115,13 @@ message ListAllDeploymentsRequest {
 message ListAllDeploymentsResponse {
   repeated Deployment deployments = 1;
   string next_page_token = 2;
+}
+
+message GetLatestDeploymentStatusesRequest {
+  string project = 1;
+  repeated string model_ids = 2;
+}
+
+message GetLatestDeploymentStatusesResponse {
+  map<string, ModelStatus> statuses = 1;
 }

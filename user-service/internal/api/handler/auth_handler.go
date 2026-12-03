@@ -148,6 +148,8 @@ func mapServiceError(err error) error {
 		return huma.Error409Conflict("login is already registered")
 	case errors.Is(err, service.ErrInvalidCredentials):
 		return huma.Error401Unauthorized("invalid email or password")
+	case errors.Is(err, service.ErrPasswordWorkBusy):
+		return huma.Error503ServiceUnavailable("authentication temporarily unavailable")
 	case errors.Is(err, domain.ErrUserNotFound):
 		return huma.Error404NotFound("user not found")
 	default:

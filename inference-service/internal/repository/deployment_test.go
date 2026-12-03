@@ -578,7 +578,8 @@ func integrationDeploymentRepository(t *allure.Context) (context.Context, pgx.Tx
 	}
 	t.T().Cleanup(func() { _ = tx.Rollback(context.Background()) })
 	// Temporary tables shadow application tables on this transaction's connection.
-	for _, name := range []string{"000006_create_deployments_table.sql", "000007_deployment_created_at.sql", "000008_deployment_updated_at.sql"} {
+	for _, name := range []string{"000006_create_deployments_table.sql", "000007_deployment_created_at.sql",
+		"000008_deployment_updated_at.sql", "000011_deployment_latest_model_status.sql"} {
 		migration, err := os.ReadFile(filepath.Join("..", "..", "..", "infra", "postgres", "migrations", name))
 		if err != nil {
 			t.Fatal(err)
@@ -913,6 +914,32 @@ func TestDeploymentIntegrationListAllDeploymentsReturnsNewestFirst(t *testing.T)
 		history, err := db.ListAllDeployments(ctx, 0, 10)
 		if err != nil || len(history) != 2 || history[0].ID != second.ID || history[1].ID != first.ID {
 			allureCtx.Fatalf("history=%+v err=%v", history, err)
+		}
+	})
+}
+
+func TestDeploymentIntegrationLatestStatusesStayWithinProject(t *testing.T) {
+	allure.Wrap(t, func(allureCtx *allure.Context) {
+		ctx, tx, db := integrationDeploymentRepository(allureCtx)
+		first := pendingDeployment()
+		createDeployment(allureCtx, ctx, db, first)
+		if _, err := tx.Exec(ctx, "UPDATE deployments SET status = 'FAILED', created_at = now() - interval '1 minute' WHERE id = $1", first.ID); err != nil {
+			allureCtx.Fatal(err)
+		}
+		latest := first
+		latest.ID, latest.ContainerID, latest.Name = uuid.New(), uuid.NewString(), uuid.NewString()
+		createDeployment(allureCtx, ctx, db, latest)
+
+		other := pendingDeployment()
+		other.ID, other.ContainerID, other.Name = uuid.New(), uuid.NewString(), uuid.NewString()
+		other.Project, other.ModelID = "another-project", uuid.New()
+		createDeployment(allureCtx, ctx, db, other)
+
+		missing := uuid.New()
+		statuses, err := db.GetLatestDeploymentStatuses(ctx, first.Project, []uuid.UUID{first.ModelID, other.ModelID, missing})
+		if err != nil || len(statuses) != 3 || statuses[first.ModelID] != latest.Status ||
+			statuses[other.ModelID] != domain.StatusStopped || statuses[missing] != domain.StatusStopped {
+			allureCtx.Fatalf("statuses=%v err=%v", statuses, err)
 		}
 	})
 }

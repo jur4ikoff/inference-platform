@@ -24,6 +24,7 @@ type DeploymentRepository interface {
 	GetDeploymentByName(context.Context, string) (domain.Deployment, error)
 	ListDeployments(context.Context, int, int) ([]domain.Deployment, error)
 	ListAllDeployments(context.Context, int, int) ([]domain.Deployment, error)
+	GetLatestDeploymentStatuses(context.Context, string, []uuid.UUID) (map[uuid.UUID]domain.Status, error)
 	UpdateDeploymentStatus(context.Context, domain.DeploymentState, domain.Status) (bool, error)
 }
 
@@ -47,6 +48,16 @@ func NewDeploymentService(repo DeploymentRepository, cfg config.ServiceConfig, r
 		config:  cfg,
 		runtime: runtime,
 	}
+}
+
+func (s *DeploymentService) GetLatestDeploymentStatuses(ctx context.Context, project string, ids []uuid.UUID) (map[uuid.UUID]domain.Status, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if s.repo == nil {
+		return nil, domain.ErrDatabaseUnavailable
+	}
+	return s.repo.GetLatestDeploymentStatuses(ctx, project, ids)
 }
 
 func (s *DeploymentService) Init(ctx context.Context) (resultErr error) {

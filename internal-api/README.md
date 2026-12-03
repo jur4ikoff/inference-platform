@@ -20,10 +20,16 @@ HTTP-префикс `/api/v1` для gRPC не используется.
 | `GetDeploymentByName` | `name` | `deployment`: полная запись из БД |
 | `ListDeployments` | `offset`, `limit`, `next_page_token` | `deployments`, `next_page_token` |
 | `ListAllDeployments` | `offset`, `limit`, `next_page_token` | `deployments`, `next_page_token` |
+| `GetLatestDeploymentStatuses` | `project`, до 100 UUID в `model_ids` | `statuses` с ключами UUID и значениями `ModelStatus` |
 
 `state` содержит `deployment_id`, `model_id`, `project`, `deployment_name` и enum `ModelStatus`.
 Enum покрывает все доменные статусы: `PENDING`, `STARTING`, `STARTED`, `RUNNING`,
 `STOPPING`, `STOPPED`, `FAILED` и `UNKNOWN` (с префиксом `MODEL_STATUS_`).
+
+`GetLatestDeploymentStatuses` возвращает статус последнего развёртывания
+каждой указанной модели в заданном проекте. Поиск выполняется одним запросом
+в PostgreSQL. Если развёртываний модели в проекте нет, возвращается `STOPPED`.
+`model-service` передаёт UUID моделей с текущей страницы `ListModels`.
 
 Для `StartDeployment` обязательны все пять полей. `model_id` должен быть ненулевым UUID, а `username` — непустой строкой.
 `model-service` передаёт имя пользователя, имя и спецификацию из

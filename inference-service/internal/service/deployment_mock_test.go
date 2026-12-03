@@ -102,6 +102,21 @@ func (mr *MockDeploymentRepositoryMockRecorder) GetDeploymentByName(arg0, arg1 a
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetDeploymentByName", reflect.TypeOf((*MockDeploymentRepository)(nil).GetDeploymentByName), arg0, arg1)
 }
 
+// GetLatestDeploymentStatuses mocks base method.
+func (m *MockDeploymentRepository) GetLatestDeploymentStatuses(arg0 context.Context, arg1 string, arg2 []uuid.UUID) (map[uuid.UUID]domain.Status, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetLatestDeploymentStatuses", arg0, arg1, arg2)
+	ret0, _ := ret[0].(map[uuid.UUID]domain.Status)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetLatestDeploymentStatuses indicates an expected call of GetLatestDeploymentStatuses.
+func (mr *MockDeploymentRepositoryMockRecorder) GetLatestDeploymentStatuses(arg0, arg1, arg2 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetLatestDeploymentStatuses", reflect.TypeOf((*MockDeploymentRepository)(nil).GetLatestDeploymentStatuses), arg0, arg1, arg2)
+}
+
 // ListAllDeployments mocks base method.
 func (m *MockDeploymentRepository) ListAllDeployments(arg0 context.Context, arg1, arg2 int) ([]domain.Deployment, error) {
 	m.ctrl.T.Helper()

@@ -70,7 +70,7 @@ func TestUpdateUserChangesProfileAndCredentials(t *testing.T) {
 		if updated.Email != "new@example.com" || updated.Firstname != "Юрий" || updated.Lastname != "Попов" {
 			allureCtx.Fatalf("unexpected updated profile: %+v", updated)
 		}
-		if repo.user.PasswordHash == before.PasswordHash || repo.user.PasswordHash == password || hasher.Compare(repo.user.PasswordHash, password) != nil {
+		if repo.user.PasswordHash == before.PasswordHash || repo.user.PasswordHash == password || hasher.Compare(context.Background(), repo.user.PasswordHash, password) != nil {
 			allureCtx.Fatal("new password must be stored as a fresh bcrypt hash")
 		}
 		if updated.ID != before.ID || updated.CreatedAt != before.CreatedAt || !updated.UpdatedAt.Equal(clock.now) || updated.UpdatedAt.Location() != time.UTC {
@@ -217,7 +217,7 @@ type failingHasher struct {
 	err error
 }
 
-func (h *failingHasher) Hash(string) (string, error) { return "", h.err }
+func (h *failingHasher) Hash(context.Context, string) (string, error) { return "", h.err }
 
 type visibleRepo struct {
 	*testutil.MockUserRepository
