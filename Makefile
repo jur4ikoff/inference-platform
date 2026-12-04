@@ -51,7 +51,7 @@ help: ## Показать доступные команды
 		'  test-repository-integration  Интеграционные тесты репозиториев с PostgreSQL' \
 		'  test-pipeline           unit → integration → E2E в Docker' \
 		'  benchmark-load         Нагрузочный тест сценария разработчика Lab 4' \
-		'  benchmark-transport    Сравнить чтение, запись и листинг по gRPC и HTTP' \
+		'  benchmark-transport    Сравнить чтение и листинг по gRPC и HTTP на моковом сервере' \
 		'  test-integration    Интеграционные тесты сервисов с PostgreSQL' \
 		'  test-shuffle        Запустить unit-тесты в случайном порядке' \
 		'  test-coverage       Сформировать отчёты покрытия операторов' \

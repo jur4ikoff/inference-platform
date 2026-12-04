@@ -108,7 +108,10 @@ def render_scenario(scenario):
 def render(report, raw_name):
     elapsed = report["elapsed_ns"] / 1_000_000
     overhead = report["overhead"]
-    if report.get("stand") == "inference-service":
+    if report.get("stand") == "mock":
+        topology = ("gRPC and HTTP use loopback TCP connections to a mock server in the same container. "
+                    "Both serve the same in-memory deployment fixtures and serialize each response on demand.")
+    elif report.get("stand") == "inference-service":
         topology = ("Direct HTTP and gRPC to the same inference-service, using the same read operations "
                     "and PostgreSQL fixtures.")
     elif report.get("stand") == "compose":
@@ -132,7 +135,7 @@ svg {{ display: block; width: 100%; height: auto; }}
 <main>
 <h1>Deployment transport benchmark</h1>
 <p>{topology}
-Latency includes the client call, network exchange, server operation and response decoding.</p>
+Latency includes the client call, network exchange, response serialization and decoding.</p>
 <p>Run time {elapsed:.2f} ms · {escape(report['go_version'])} · {escape(report['platform'])} ·
 GOMAXPROCS={report['gomaxprocs']} · {escape(report['started_at'])}</p>
 <p>Request totals include warmup and measured workload calls. Fixture preparation, validation calls,

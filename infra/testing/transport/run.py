@@ -13,8 +13,6 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT = SCRIPT_DIR.parents[2]
 MODULE = ROOT / "internal-api"
-sys.path.insert(0, str(SCRIPT_DIR.parent))
-from run_test_pipeline import TestPipeline, interrupt
 
 
 def run(*command, **kwargs):
@@ -51,52 +49,36 @@ def collect_results(results, cpu, warmup, samples):
             "--iidfile", str(image_file), directory)
         image = image_file.read_text().strip()
         with (results / "environment.txt").open("w", encoding="utf-8") as environment:
-            environment.write(f"image={image}\ncpuset={cpu}\n")
+            environment.write(f"image={image}\ncpuset={cpu}\nstand=mock\nnetwork=loopback\n")
             environment.flush()
             run("docker", "version", "--format",
                 "docker_server={{.Server.Version}} platform={{.Server.Os}}/{{.Server.Arch}}", stdout=environment)
             run("go", "version", "-m", str(binary), stdout=environment)
 
     measurements = results / "benchmark.json"
-    pipeline = TestPipeline("integration", project=f"inference-tests-bench-{os.getpid()}",
-                            results=results / "stand", history=results / "history")
-    pipeline.env["TEST_DEPLOYMENT_MANAGER_SYNC_INTERVAL"] = "1h"
-    pipeline.initialize()
+    container_id = results / "container.id"
     try:
-        pipeline.prepare()
-        pipeline.compose("build", "inference-service")
-        pipeline.compose("up", "-d", "--no-deps", "--no-build", "inference-service")
-        pipeline.compose("run", "--rm", "--no-deps", "-T", "--entrypoint", "curl", "runner",
-                         "-fsS", "--retry", "30", "--retry-connrefused", "--retry-delay", "1",
-                         "--max-time", "2", "-o", "/dev/null", "http://inference-service:9092/v1/deployments")
-        pipeline.compose("exec", "-T", "postgres", "psql", "-U", "test", "-d", "inference_test",
-                         "-v", "ON_ERROR_STOP=1", "-v", "seed_project=transport-benchmark",
-                         "-v", "seed_count=20", "-v", "seed_status=RUNNING", "-f", "-",
-                         input=(ROOT / "infra" / "postgres" / "seed_deployments.sql").read_text())
         with measurements.open("wb") as output:
-            pipeline.docker("run", "--rm", "--name", pipeline.runner, "--cpuset-cpus", cpu,
-                            "--network", pipeline.network, "--read-only", "--cap-drop", "ALL",
-                            "--security-opt", "no-new-privileges",
-                            image, "-warmup", str(warmup), "-samples", str(samples), stdout=output)
-    except subprocess.CalledProcessError:
-        for name in ("setup.log", "ready.log"):
-            path = pipeline.results / name
-            if path.is_file():
-                print(f"{name}:\n{path.read_text()[-4000:]}", file=sys.stderr)
+            run("docker", "run", "--rm", "--cidfile", str(container_id), "--cpuset-cpus", cpu,
+                "--network", "none", "--read-only", "--cap-drop", "ALL",
+                "--security-opt", "no-new-privileges",
+                image, "-warmup", str(warmup), "-samples", str(samples), stdout=output)
+    except (KeyboardInterrupt, SystemExit):
+        if container_id.is_file():
+            identifier = container_id.read_text().strip()
+            if identifier:
+                subprocess.run(("docker", "stop", "--time", "2", identifier), check=False,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         raise
-    finally:
-        errors = pipeline.cleanup()
-        if pipeline.exists("image", pipeline.runner_image):
-            pipeline.docker("image", "rm", pipeline.runner_image, check=False)
-        if errors:
-            print((pipeline.results / "cleanup.log").read_text(), file=sys.stderr)
-    if errors:
-        raise RuntimeError("could not restore and clean the benchmark stand")
     run("uv", "run", "--script", str(SCRIPT_DIR / "report.py"), str(measurements))
 
 
+def interrupt(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Run the deployment transport benchmark in Docker")
+    parser = argparse.ArgumentParser(description="Benchmark gRPC and HTTP against a mock deployment server in Docker")
     parser.add_argument("--cpu", default=os.environ.get("BENCH_CPU") or "0")
     parser.add_argument("--warmup", type=int, default=5)
     parser.add_argument("--samples", type=int, default=100)

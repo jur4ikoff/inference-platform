@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	inferencev1 "github.com/jur4ikoff/internal-api/gen/go/inference/v1"
 	"os"
 	"os/signal"
 	"runtime"
 	"syscall"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 )
 
 type sample struct {
@@ -54,15 +55,10 @@ type report struct {
 	Scenarios  []scenarioResult `json:"scenarios"`
 }
 
-type measurement struct {
-	deployment *inferencev1.Deployment
-	page       *inferencev1.ListDeploymentsResponse
-}
-
 type scenario struct {
-	name  string
-	call  [2]func(context.Context) (measurement, error)
-	check func(measurement) error
+	name     string
+	call     [2]func(context.Context) (proto.Message, error)
+	expected proto.Message
 }
 
 func main() {
@@ -75,7 +71,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	runtime.GOMAXPROCS(1)
-	result, err := runOnStand(ctx, *warmup, *samples)
+	result, err := runOnMock(ctx, *warmup, *samples)
 	stop()
 	if err == nil {
 		err = json.NewEncoder(os.Stdout).Encode(result)
@@ -86,19 +82,25 @@ func main() {
 	}
 }
 
-func runOnStand(ctx context.Context, warmupCount, sampleCount int) (*report, error) {
-	c, closeClients, err := openClients()
+func runOnMock(ctx context.Context, warmupCount, sampleCount int) (*report, error) {
+	fixture := newMockInference()
+	httpAddress, grpcAddress, stopServer, err := startMock(ctx, fixture)
+	if err != nil {
+		return nil, err
+	}
+	defer stopServer()
+	c, closeClients, err := openClients("http://"+httpAddress, grpcAddress)
 	if err != nil {
 		return nil, err
 	}
 	defer closeClients()
-	return runBenchmark(ctx, scenarios(c), warmupCount, sampleCount)
+	return runBenchmark(ctx, scenarios(c, fixture), warmupCount, sampleCount)
 }
 
 func runBenchmark(ctx context.Context, specs []scenario, warmupCount, sampleCount int) (*report, error) {
 	started := time.Now()
 	result := &report{
-		Stand:      "inference-service",
+		Stand:      "mock",
 		StartedAt:  started.UTC(),
 		GoVersion:  runtime.Version(),
 		Platform:   runtime.GOOS + "/" + runtime.GOARCH,
@@ -138,7 +140,7 @@ func runPairs(ctx context.Context, origin time.Time, spec scenario, results []tr
 		for position := range spec.call {
 			index := (pair + position) % len(spec.call)
 			callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			var response measurement
+			var response proto.Message
 			observation, err := observe(origin, func() error {
 				var err error
 				response, err = spec.call[index](callCtx)
@@ -148,8 +150,8 @@ func runPairs(ctx context.Context, origin time.Time, spec scenario, results []tr
 			if err != nil {
 				return fmt.Errorf("%s request %d: %w", results[index].Name, pair+1, err)
 			}
-			if err := spec.check(response); err != nil {
-				return fmt.Errorf("verify %s request %d: %w", results[index].Name, pair+1, err)
+			if !proto.Equal(response, spec.expected) {
+				return fmt.Errorf("verify %s request %d: response differs from fixture", results[index].Name, pair+1)
 			}
 			result := &results[index]
 			if measured {
