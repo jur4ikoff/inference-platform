@@ -113,6 +113,15 @@ func (f *fakeAuth) Login(context.Context, service.LoginInput) (service.AccessTok
 	return service.AccessToken{}, nil
 }
 
+func (f *fakeAuth) ChangePassword(ctx context.Context, password string) error {
+	principal, ok := service.PrincipalFromContext(ctx)
+	if !ok {
+		return service.ErrInvalidToken
+	}
+	_, err := f.UpdateUser(ctx, principal.UserID, service.UpdateUserInput{Password: &password})
+	return err
+}
+
 func (f *fakeAuth) Verify(context.Context, string) (service.Principal, error) {
 	return f.principal, f.verifyErr
 }
@@ -443,7 +452,7 @@ func TestUpdateUserProfilePermissions(t *testing.T) {
 			status, calls             int
 		}{
 			{"owner profile", "Bearer token", testUserID, `{"firstname":"Юрий","lastname":"Попов"}`, http.StatusOK, 1},
-			{"owner password", "Bearer token", testUserID, `{"password":"new-password-456"}`, http.StatusOK, 1},
+			{"password belongs to auth", "Bearer token", testUserID, `{"password":"new-password-456"}`, http.StatusUnprocessableEntity, 0},
 			{"no token", "", testUserID, `{"firstname":"Юрий"}`, http.StatusUnauthorized, 0},
 			{"another user", "Bearer token", otherID, `{"firstname":"Юрий"}`, http.StatusForbidden, 0},
 			{"self promotion", "Bearer token", testUserID, `{"role":"admin","firstname":"Юрий"}`, http.StatusUnprocessableEntity, 0},
@@ -482,6 +491,38 @@ func TestUpdateUserProfilePermissions(t *testing.T) {
 	})
 }
 
+func TestChangePasswordRoute(t *testing.T) {
+	const password = "new-password-456"
+	for _, test := range []struct {
+		name, token, body string
+		status, calls     int
+	}{
+		{"authenticated", "Bearer token", `{"password":"new-password-456"}`, http.StatusNoContent, 1},
+		{"missing token", "", `{"password":"new-password-456"}`, http.StatusUnauthorized, 0},
+		{"missing password", "Bearer token", `{}`, http.StatusUnprocessableEntity, 0},
+		{"explicit user ID", "Bearer token", `{"id":"other","password":"new-password-456"}`, http.StatusUnprocessableEntity, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fake := &fakeAuth{principal: service.Principal{UserID: testUserID}}
+			router := NewRouter(handler.NewAuthHandler(fake), handler.NewUserHandler(fake), handler.NewProjectHandler(nil), handler.NewRoleHandler(nil), "test")
+			request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/change-password", strings.NewReader(test.body))
+			request.Header.Set("Authorization", test.token)
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			if response.Code != test.status || fake.updateCalls != test.calls {
+				t.Fatalf("status = %d, calls = %d; want %d, %d", response.Code, fake.updateCalls, test.status, test.calls)
+			}
+			if test.calls > 0 && (fake.updatedID != testUserID || fake.updatedInput.Password == nil || *fake.updatedInput.Password != password) {
+				t.Fatal("password change did not use the authenticated user and supplied password")
+			}
+			if strings.Contains(response.Body.String(), password) {
+				t.Fatal("response exposed password")
+			}
+		})
+	}
+}
+
 // Техника: классы существующих и удалённых маршрутов.
 func TestUpdateUserOpenAPIAndRemovedResetPassword(t *testing.T) {
 	allure.Wrap(t, func(allureCtx *allure.Context) {
@@ -509,13 +550,17 @@ func TestUpdateUserOpenAPIAndRemovedResetPassword(t *testing.T) {
 			allureCtx.Fatal(err)
 		}
 		request := document.Components.Schemas["UpdateUserRequest"]
-		for _, field := range []string{"email", "password", "firstname", "lastname"} {
+		for _, field := range []string{"email", "firstname", "lastname"} {
 			if _, ok := request.Properties[field]; !ok {
 				allureCtx.Errorf("PATCH schema is missing %q", field)
 			}
 		}
-		if len(request.Required) != 0 || !request.Properties["password"].WriteOnly {
-			allureCtx.Fatal("PATCH fields must be optional and password write-only")
+		if _, exists := request.Properties["password"]; len(request.Required) != 0 || exists {
+			allureCtx.Fatal("PATCH must expose only optional profile fields")
+		}
+		changePassword := document.Components.Schemas["ChangePasswordRequest"]
+		if !reflect.DeepEqual(changePassword.Required, []string{"password"}) || !changePassword.Properties["password"].WriteOnly {
+			allureCtx.Fatal("change-password must require a write-only password")
 		}
 		for _, field := range []string{"id", "email", "firstname", "lastname", "created_at", "updated_at"} {
 			if _, ok := document.Components.Schemas["UpdatedUserResponse"].Properties[field]; !ok {

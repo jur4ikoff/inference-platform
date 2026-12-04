@@ -21,7 +21,7 @@ func NewRouter(authHandler *handler.AuthHandler, userHandler *handler.UserHandle
 	config.OpenAPIPath = apiPrefix + "/openapi"
 	config.SchemasPath = apiPrefix + "/schemas"
 	config.DocsRenderer = huma.DocsRendererSwaggerUI
-	config.Transformers = append(config.Transformers, omitRegistrationErrorValues)
+	config.Transformers = append(config.Transformers, omitAuthErrorValues)
 	config.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
 		"bearerAuth": {
 			Type:         "http",
@@ -48,11 +48,11 @@ func NewRouter(authHandler *handler.AuthHandler, userHandler *handler.UserHandle
 	})
 }
 
-func omitRegistrationErrorValues(ctx huma.Context, _ string, value any) (any, error) {
+func omitAuthErrorValues(ctx huma.Context, _ string, value any) (any, error) {
 	switch ctx.Operation().OperationID {
-	case "registerUser", "updateUser":
+	case "registerUser", "updateUser", "loginUser", "changePassword", "verifyLoginCode", "enableEmailMFA":
 		if problem, ok := value.(*huma.ErrorModel); ok {
-			// Validation errors can echo the whole request, including its password.
+			// Validation errors can echo the whole request, including passwords and verification codes.
 			for _, detail := range problem.Errors {
 				detail.Value = nil
 			}
@@ -73,13 +73,46 @@ func registerAuthRoutes(api huma.API, authHandler *handler.AuthHandler) {
 	}, authHandler.Register)
 
 	huma.Register(api, huma.Operation{
-		OperationID: "loginUser",
-		Method:      http.MethodPost,
-		Path:        apiPrefix + "/auth/login",
-		Summary:     "Вход пользователя",
-		Tags:        []string{"Auth"},
-		Errors:      []int{http.StatusUnauthorized, http.StatusInternalServerError, http.StatusServiceUnavailable},
+		OperationID:   "loginUser",
+		Method:        http.MethodPost,
+		Path:          apiPrefix + "/auth/login",
+		Summary:       "Вход пользователя",
+		Description:   "При включённой 2FA возвращает HTTP 202 и challenge_id. Код из письма подтверждается через /api/v1/auth/login/verify.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Auth"},
+		Errors:        []int{http.StatusUnauthorized, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}, authHandler.Login)
+	loginOperation := api.OpenAPI().Paths[apiPrefix+"/auth/login"].Post
+	accepted := *loginOperation.Responses["200"]
+	accepted.Description = "Требуется подтверждение кодом из письма"
+	loginOperation.Responses["202"] = &accepted
+
+	bearerAuth := []map[string][]string{{"bearerAuth": {}}}
+	authentication := huma.Middlewares{authHandler.Middleware(api)}
+	huma.Register(api, huma.Operation{
+		OperationID: "changePassword", Method: http.MethodPost, Path: apiPrefix + "/auth/change-password",
+		Summary: "Смена пароля", Tags: []string{"Auth"}, DefaultStatus: http.StatusNoContent,
+		Description: "Меняет пароль текущего пользователя и отзывает его JWT для запросов к UserService.",
+		Security:    bearerAuth, Middlewares: authentication,
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable},
+	}, authHandler.ChangePassword)
+	huma.Register(api, huma.Operation{
+		OperationID: "beginEmailMFA", Method: http.MethodPost, Path: apiPrefix + "/auth/mfa/email",
+		Summary: "Отправить код для подключения 2FA", Tags: []string{"Auth"}, DefaultStatus: http.StatusAccepted,
+		Security: bearerAuth, Middlewares: authentication,
+		Errors: []int{http.StatusUnauthorized, http.StatusConflict, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable},
+	}, authHandler.BeginEmailMFA)
+	huma.Register(api, huma.Operation{
+		OperationID: "enableEmailMFA", Method: http.MethodPost, Path: apiPrefix + "/auth/mfa/email/confirm",
+		Summary: "Подключить 2FA по коду из письма", Tags: []string{"Auth"}, DefaultStatus: http.StatusNoContent,
+		Security: bearerAuth, Middlewares: authentication,
+		Errors: []int{http.StatusUnauthorized, http.StatusInternalServerError, http.StatusServiceUnavailable},
+	}, authHandler.EnableEmailMFA)
+	huma.Register(api, huma.Operation{
+		OperationID: "verifyLoginCode", Method: http.MethodPost, Path: apiPrefix + "/auth/login/verify",
+		Summary: "Подтвердить вход по коду из письма", Tags: []string{"Auth"},
+		Errors: []int{http.StatusUnauthorized, http.StatusInternalServerError, http.StatusServiceUnavailable},
+	}, authHandler.VerifyLoginCode)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "createProjectToken", Method: http.MethodPost, Path: apiPrefix + "/auth/project-token",
@@ -106,7 +139,7 @@ func registerUserRoutes(api huma.API, userHandler *handler.UserHandler, authenti
 		Method:      http.MethodPatch,
 		Path:        apiPrefix + "/users/{id}",
 		Summary:     "Обновление пользователя",
-		Description: "Частичное обновление собственных email, пароля, имени и фамилии. Пропущенные поля сохраняют текущие значения.",
+		Description: "Частичное обновление email, имени и фамилии. Пропущенные поля сохраняют текущие значения.",
 		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError},
 		Tags:        []string{"User"},
 		Security:    []map[string][]string{{"bearerAuth": {}}},

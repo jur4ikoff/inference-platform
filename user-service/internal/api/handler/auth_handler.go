@@ -16,6 +16,7 @@ import (
 type authService interface {
 	Register(context.Context, service.RegisterInput) (service.RegisteredUser, error)
 	Login(context.Context, service.LoginInput) (service.AccessToken, error)
+	ChangePassword(context.Context, string) error
 	Verify(context.Context, string) (service.Principal, error)
 	PublicJWKSet() (authjwt.JWKSet, error)
 }
@@ -24,6 +25,12 @@ type authService interface {
 type AuthHandler struct {
 	authService   authService
 	projectTokens projectTokenService
+}
+
+type emailMFAService interface {
+	BeginEmailMFA(context.Context) (string, error)
+	EnableEmailMFA(context.Context, string, string) error
+	VerifyLoginCode(context.Context, string, string) (service.AccessToken, error)
 }
 
 type projectTokenService interface {
@@ -99,13 +106,60 @@ func (h *AuthHandler) Login(ctx context.Context, input *LoginInput) (*LoginOutpu
 		return nil, mapServiceError(err)
 	}
 
-	return &LoginOutput{
-		Body: AccessTokenResponse{
-			AccessToken: token.Value,
-			TokenType:   "Bearer",
-			ExpiresAt:   token.ExpiresAt,
-		},
-	}, nil
+	output := &LoginOutput{Status: http.StatusOK, CacheControl: "no-store"}
+	if token.ChallengeID != "" {
+		output.Status = http.StatusAccepted
+		output.Body.ChallengeID = token.ChallengeID
+		return output, nil
+	}
+	output.Body = LoginResponse{AccessToken: token.Value, TokenType: "Bearer", ExpiresAt: &token.ExpiresAt}
+	return output, nil
+}
+
+func (h *AuthHandler) ChangePassword(ctx context.Context, input *ChangePasswordInput) (*struct{}, error) {
+	if err := h.authService.ChangePassword(ctx, input.Body.Password); err != nil {
+		return nil, mapServiceError(err)
+	}
+	return nil, nil
+}
+
+func (h *AuthHandler) BeginEmailMFA(ctx context.Context, _ *struct{}) (*EmailMFAOutput, error) {
+	svc, ok := h.authService.(emailMFAService)
+	if !ok {
+		return nil, mapServiceError(service.ErrMailDelivery)
+	}
+	id, err := svc.BeginEmailMFA(ctx)
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	output := &EmailMFAOutput{CacheControl: "no-store"}
+	output.Body.ChallengeID = id
+	return output, nil
+}
+
+func (h *AuthHandler) EnableEmailMFA(ctx context.Context, input *EmailCodeInput) (*struct{}, error) {
+	svc, ok := h.authService.(emailMFAService)
+	if !ok {
+		return nil, mapServiceError(service.ErrMailDelivery)
+	}
+	if err := svc.EnableEmailMFA(ctx, input.Body.ChallengeID, input.Body.Code); err != nil {
+		return nil, mapServiceError(err)
+	}
+	return nil, nil
+}
+
+func (h *AuthHandler) VerifyLoginCode(ctx context.Context, input *EmailCodeInput) (*VerifyLoginOutput, error) {
+	svc, ok := h.authService.(emailMFAService)
+	if !ok {
+		return nil, mapServiceError(service.ErrMailDelivery)
+	}
+	token, err := svc.VerifyLoginCode(ctx, input.Body.ChallengeID, input.Body.Code)
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return &VerifyLoginOutput{CacheControl: "no-store", Body: AccessTokenResponse{
+		AccessToken: token.Value, TokenType: "Bearer", ExpiresAt: token.ExpiresAt,
+	}}, nil
 }
 
 // Authenticate handles internal auth_request subrequests from the reverse proxy.
@@ -148,7 +202,13 @@ func mapServiceError(err error) error {
 		return huma.Error409Conflict("login is already registered")
 	case errors.Is(err, service.ErrInvalidCredentials):
 		return huma.Error401Unauthorized("invalid email or password")
-	case errors.Is(err, service.ErrPasswordWorkBusy):
+	case errors.Is(err, service.ErrInvalidCode):
+		return huma.Error401Unauthorized("invalid or expired verification code")
+	case errors.Is(err, service.ErrCodeRateLimit):
+		return huma.NewError(http.StatusTooManyRequests, "verification code recently sent")
+	case errors.Is(err, service.ErrMFAEnabled):
+		return huma.Error409Conflict("email two-factor authentication is already enabled")
+	case errors.Is(err, service.ErrPasswordWorkBusy), errors.Is(err, service.ErrMailDelivery):
 		return huma.Error503ServiceUnavailable("authentication temporarily unavailable")
 	case errors.Is(err, domain.ErrUserNotFound):
 		return huma.Error404NotFound("user not found")

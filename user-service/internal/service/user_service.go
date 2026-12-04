@@ -29,6 +29,7 @@ type UserService struct {
 	ids       IDGenerator
 	clock     Clock
 	accessTTL time.Duration
+	security  *LoginSecurity
 }
 
 type RegisterInput struct {
@@ -56,8 +57,9 @@ type LoginInput struct {
 }
 
 type AccessToken struct {
-	Value     string
-	ExpiresAt time.Time
+	Value       string
+	ExpiresAt   time.Time
+	ChallengeID string
 }
 
 // UpdateUserInput contains only fields that a user is allowed to change.
@@ -76,11 +78,12 @@ func NewUserService(
 	ids IDGenerator,
 	clock Clock,
 	accessTTL time.Duration,
+	security ...*LoginSecurity,
 ) *UserService {
 	if accessTTL <= 0 || accessTTL > maximumAccessTokenTTL {
 		accessTTL = maximumAccessTokenTTL
 	}
-	return &UserService{
+	svc := &UserService{
 		users:     users,
 		hasher:    hasher,
 		tokens:    tokens,
@@ -88,6 +91,10 @@ func NewUserService(
 		clock:     clock,
 		accessTTL: accessTTL,
 	}
+	if len(security) > 0 {
+		svc.security = security[0]
+	}
+	return svc
 }
 
 func (s *UserService) Register(ctx context.Context, input RegisterInput) (_ RegisteredUser, resultErr error) {
@@ -156,24 +163,13 @@ func (s *UserService) Login(ctx context.Context, input LoginInput) (_ AccessToke
 		return AccessToken{}, ErrInvalidCredentials
 	}
 
+	if s.security != nil {
+		return s.loginWithSecurity(ctx, login, input.Password)
+	}
+
 	user, err := s.users.FindByLogin(ctx, login)
-	missing := errors.Is(err, domain.ErrUserNotFound)
-	if err != nil && !missing {
+	if err := s.checkPassword(ctx, user.PasswordHash, input.Password, err); err != nil {
 		return AccessToken{}, err
-	}
-	hash := user.PasswordHash
-	if missing {
-		hash = dummyPasswordHash
-		if source, ok := s.hasher.(interface{ DummyHash() string }); ok {
-			hash = source.DummyHash()
-		}
-	}
-	compareErr := s.hasher.Compare(ctx, hash, input.Password)
-	if errors.Is(compareErr, ErrPasswordWorkBusy) || errors.Is(compareErr, context.Canceled) || errors.Is(compareErr, context.DeadlineExceeded) {
-		return AccessToken{}, compareErr
-	}
-	if missing || compareErr != nil {
-		return AccessToken{}, ErrInvalidCredentials
 	}
 	logger := log.Ctx(ctx).With().Str("username", user.Login).Logger()
 	ctx = logger.WithContext(ctx)
@@ -189,11 +185,11 @@ func (s *UserService) Login(ctx context.Context, input LoginInput) (_ AccessToke
 			return AccessToken{}, ErrInvalidCredentials
 		}
 	}
-	if rehasher, ok := s.hasher.(interface{ NeedsRehash(string) bool }); ok && rehasher.NeedsRehash(user.PasswordHash) {
-		freshHash, hashErr := s.hasher.Hash(ctx, input.Password)
-		if hashErr != nil {
-			return AccessToken{}, hashErr
-		}
+	freshHash, err := s.upgradePassword(ctx, user.PasswordHash, input.Password)
+	if err != nil {
+		return AccessToken{}, err
+	}
+	if freshHash != "" {
 		if updater, ok := s.users.(interface {
 			UpdatePasswordHashIfCurrent(context.Context, domain.UserID, string, string, time.Time) (domain.AuthState, bool, error)
 		}); ok {
@@ -207,12 +203,43 @@ func (s *UserService) Login(ctx context.Context, input LoginInput) (_ AccessToke
 			state = updatedState
 		}
 	}
+	return s.issueAccessToken(state, user.Login, now)
+}
+
+func (s *UserService) checkPassword(ctx context.Context, hash, password string, err error) error {
+	missing := errors.Is(err, domain.ErrUserNotFound)
+	if err != nil && !missing {
+		return err
+	}
+	if missing {
+		hash = dummyPasswordHash
+		if source, ok := s.hasher.(interface{ DummyHash() string }); ok {
+			hash = source.DummyHash()
+		}
+	}
+	compareErr := s.hasher.Compare(ctx, hash, password)
+	if errors.Is(compareErr, ErrPasswordWorkBusy) || errors.Is(compareErr, context.Canceled) || errors.Is(compareErr, context.DeadlineExceeded) {
+		return compareErr
+	}
+	if missing || compareErr != nil {
+		return ErrInvalidCredentials
+	}
+	return nil
+}
+
+func (s *UserService) upgradePassword(ctx context.Context, hash, password string) (string, error) {
+	if rehasher, ok := s.hasher.(interface{ NeedsRehash(string) bool }); ok && rehasher.NeedsRehash(hash) {
+		return s.hasher.Hash(ctx, password)
+	}
+	return "", nil
+}
+
+func (s *UserService) issueAccessToken(state domain.AuthState, login string, now time.Time) (AccessToken, error) {
 	expiresAt := now.Add(s.accessTTL)
-	value, err := s.tokens.CreateAccessToken(Session{UserID: user.ID, Username: user.Login, PlatformRole: state.PlatformRole, AuthVersion: state.AuthVersion, AuthTime: now}, nil, expiresAt)
+	value, err := s.tokens.CreateAccessToken(Session{UserID: state.UserID, Username: login, PlatformRole: state.PlatformRole, AuthVersion: state.AuthVersion, AuthTime: now}, nil, expiresAt)
 	if err != nil {
 		return AccessToken{}, err
 	}
-
 	return AccessToken{Value: value, ExpiresAt: expiresAt}, nil
 }
 
@@ -254,6 +281,15 @@ func (s *UserService) PublicJWKSet() (authjwt.JWKSet, error) {
 		return authjwt.JWKSet{}, errors.New("token manager does not expose JWKS")
 	}
 	return provider.PublicJWKSet()
+}
+
+func (s *UserService) ChangePassword(ctx context.Context, password string) error {
+	principal, ok := PrincipalFromContext(ctx)
+	if !ok {
+		return ErrInvalidToken
+	}
+	_, err := s.UpdateUser(ctx, principal.UserID, UpdateUserInput{Password: &password})
+	return err
 }
 
 func (s *UserService) UpdateUser(ctx context.Context, id domain.UserID, input UpdateUserInput) (_ RegisteredUser, resultErr error) {

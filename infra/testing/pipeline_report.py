@@ -142,7 +142,7 @@ def generate():
             result(out, "TestServiceIntegration", status, state.get("message", "no completed Go test result"),
                    full_name=module + "/internal/service/integration_test.go/TestServiceIntegration")
     for name, state in stages.items():
-        result(out, name if name != "e2e" else "E2E model lifecycle",
+        result(out, name if name != "e2e" else "E2E authentication and model lifecycle",
                state["status"], state.get("message", ""), state.get("start"), state.get("stop"))
     (ROOT / "summary.json").write_text(json.dumps(stages, indent=2))
     HISTORY.mkdir(parents=True, exist_ok=True)

@@ -34,6 +34,12 @@ type Config struct {
 	PasswordQueueWait time.Duration
 	PasswordHashFast  bool
 
+	LoginLockDuration time.Duration
+	MFASMTPAddr       string
+	MFASMTPFrom       string
+	MFASMTPUsername   string
+	MFASMTPPassword   string
+
 	LogLevel  string
 	Telemetry TelemetryConfig
 }
@@ -106,6 +112,10 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	loginLockDuration, err := positiveDuration("LOGIN_LOCK_DURATION", 5*time.Minute)
+	if err != nil {
+		return Config{}, err
+	}
 	config := Config{
 		Environment:       environment,
 		ServiceName:       envOrDefault("OTEL_SERVICE_NAME", "user-service"),
@@ -124,6 +134,11 @@ func Load() (Config, error) {
 		PasswordQueueSize: passwordQueueSize,
 		PasswordQueueWait: passwordQueueWait,
 		PasswordHashFast:  passwordHashFast,
+		LoginLockDuration: loginLockDuration,
+		MFASMTPAddr:       requiredEnv("MFA_SMTP_ADDR"),
+		MFASMTPFrom:       requiredEnv("MFA_SMTP_FROM"),
+		MFASMTPUsername:   requiredEnv("MFA_SMTP_USERNAME"),
+		MFASMTPPassword:   os.Getenv("MFA_SMTP_PASSWORD"),
 		LogLevel:          envOrDefault("LOG_LEVEL", defaultLogLevel(environment)),
 		Telemetry:         telemetry,
 	}

@@ -10,7 +10,7 @@ from urllib.request import urlopen
 
 from pipeline_report import event, generate, selected_stages
 from prepare_test_database import RESULTS, prepare_database
-from e2e.test_model_lifecycle import run_e2e
+from e2e.test_model_lifecycle import run_e2e as run_model_e2e
 
 SCRIPTS = Path(__file__).resolve().parent
 READINESS_URL = "http://nginx/ready"
@@ -39,6 +39,16 @@ def run_go_tests(stage):
             env[f"{service}_TEST_DATABASE_URL"] = env["DATABASE_URL"]
     command = ["bash", str(SCRIPTS / "run-go-tests.sh"), stage, str(RESULTS / stage)]
     return subprocess.run(command, env=env).returncode
+
+
+def run_e2e(*, capture=False):
+    with (RESULTS / "authentication-bdd.log").open("w") as log:
+        auth = subprocess.run([
+            "/opt/bdd/bin/behave", "--no-color", "--no-capture",
+            str(SCRIPTS / "e2e" / "authentication"),
+        ], env=dict(os.environ, PYTHONPATH=str(SCRIPTS)), stdout=log, stderr=subprocess.STDOUT)
+    models = run_model_e2e(capture=capture)
+    return auth.returncode or models
 
 
 def interrupt(signum, _frame):

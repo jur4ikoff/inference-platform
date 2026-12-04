@@ -7,7 +7,6 @@ RESULTS = Path("/results")
 MIGRATIONS = Path(__file__).resolve().parents[1] / "postgres" / "migrations"
 TEST_DATABASE_NAME = "inference_test"
 ADMIN_LOGIN = "testadmin"
-ADMIN_PASSWORD = "test-admin-password"
 
 VERIFY_STATE = """
 DO $$ BEGIN
@@ -46,7 +45,7 @@ def prepare_database(*, verify_only=False, stdout=None):
         run(
             "bootstrap-admin", "--login", ADMIN_LOGIN, "--email", "testadmin@example.test",
             "--firstname", "Test", "--lastname", "Admin", "--password-stdin",
-            input_text=ADMIN_PASSWORD + "\n",
+            input_text=os.environ["TEST_ADMIN_PASSWORD"] + "\n",
         )
 
     run("psql", "-v", "ON_ERROR_STOP=1", input_text=VERIFY_STATE)

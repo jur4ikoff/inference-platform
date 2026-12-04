@@ -92,6 +92,13 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("initialize JWT signer: %w", err)
 	}
+	var mailer service.VerificationMailer
+	if cfg.MFASMTPAddr != "" {
+		mailer, err = infrastructure.NewVerificationMailer(cfg.MFASMTPAddr, cfg.MFASMTPFrom, cfg.MFASMTPUsername, cfg.MFASMTPPassword, cfg.Environment != "local")
+		if err != nil {
+			return fmt.Errorf("configure verification email: %w", err)
+		}
+	}
 	userService := service.NewUserService(
 		users,
 		infrastructure.NewPasswordHasherWithQueue(
@@ -101,6 +108,7 @@ func run() error {
 		infrastructure.IDGenerator{},
 		infrastructure.Clock{},
 		cfg.AccessTokenTTL,
+		service.NewLoginSecurity(users, mailer, cfg.LoginLockDuration),
 	)
 	projects := repository.NewProjectRepository(pool)
 	router := api.NewRouter(
@@ -169,7 +177,7 @@ func run() error {
 
 func checkSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	var exists bool
-	if err := pool.QueryRow(ctx, "SELECT to_regclass('users') IS NOT NULL AND to_regclass('roles') IS NOT NULL AND to_regclass('projects') IS NOT NULL").Scan(&exists); err != nil {
+	if err := pool.QueryRow(ctx, "SELECT to_regclass('users') IS NOT NULL AND to_regclass('roles') IS NOT NULL AND to_regclass('projects') IS NOT NULL AND to_regclass('login_challenges') IS NOT NULL").Scan(&exists); err != nil {
 		return err
 	}
 	if !exists {

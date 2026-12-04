@@ -42,7 +42,43 @@ type LoginRequest struct {
 }
 
 type LoginOutput struct {
-	Body AccessTokenResponse
+	Status       int
+	CacheControl string `header:"Cache-Control"`
+	Body         LoginResponse
+}
+
+type LoginResponse struct {
+	AccessToken string     `json:"access_token,omitempty"`
+	TokenType   string     `json:"token_type,omitempty" enum:"Bearer"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	ChallengeID string     `json:"challenge_id,omitempty" doc:"Идентификатор для подтверждения входа по email"`
+}
+
+type EmailCodeInput struct {
+	Body struct {
+		ChallengeID string `json:"challenge_id" pattern:"^[A-Za-z0-9_-]{43}$"`
+		Code        string `json:"code" pattern:"^[0-9]{8}$" writeOnly:"true"`
+	}
+}
+
+type EmailMFAOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         struct {
+		ChallengeID string `json:"challenge_id"`
+	}
+}
+
+type VerifyLoginOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         AccessTokenResponse
+}
+
+type ChangePasswordInput struct {
+	Body ChangePasswordRequest
+}
+
+type ChangePasswordRequest struct {
+	Password string `json:"password" format:"password" writeOnly:"true" minLength:"8" maxLength:"72" doc:"Новый пароль"`
 }
 
 type ProjectTokenInput struct {
@@ -62,7 +98,6 @@ type UpdateUserRequest struct {
 	Firstname *string `json:"firstname,omitempty" doc:"Имя пользователя"`
 	Lastname  *string `json:"lastname,omitempty" doc:"Фамилия пользователя"`
 	Email     *string `json:"email,omitempty" format:"email" doc:"Новый email пользователя" example:"user@example.com"`
-	Password  *string `json:"password,omitempty" format:"password" writeOnly:"true" minLength:"8" maxLength:"72" doc:"Новый пароль пользователя"`
 }
 
 func (r *UpdateUserRequest) UnmarshalJSON(data []byte) error {

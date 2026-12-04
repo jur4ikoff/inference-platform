@@ -1,8 +1,9 @@
 FROM docker:28-cli AS docker-cli
 FROM golang:1.26.5-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl python3 postgresql-client openssl default-jre-headless unzip tcpdump \
+    curl python3 python3-venv postgresql-client openssl default-jre-headless unzip tcpdump \
     && rm -rf /var/lib/apt/lists/*
+RUN python3 -m venv /opt/bdd && /opt/bdd/bin/pip install --no-cache-dir behave==1.3.3
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 ARG ALLURE_VERSION=2.46.2
 RUN curl --fail --location --retry 3 \

@@ -66,7 +66,6 @@ func (h *UserHandler) UpdateUser(ctx context.Context, input *UpdateUserInput) (*
 		Firstname: input.Body.Firstname,
 		Lastname:  input.Body.Lastname,
 		Email:     input.Body.Email,
-		Password:  input.Body.Password,
 	})
 	if err != nil {
 		return nil, mapServiceError(err)

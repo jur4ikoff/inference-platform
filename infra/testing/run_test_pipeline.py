@@ -2,6 +2,7 @@
 import argparse
 from datetime import datetime
 import os
+import secrets
 from pathlib import Path
 import re
 import secrets
@@ -52,6 +53,7 @@ class TestPipeline:
             TEST_HISTORY_DIR=str(self.history), TEST_MODEL_IMAGE=self.model_image,
             TEST_RUNNER_IMAGE=self.runner_image,
             TEST_SOURCE_REVISION=self.git("rev-parse", "HEAD").strip(),
+            TEST_ADMIN_PASSWORD=secrets.token_urlsafe(24),
             POSTGRES_USER="test", POSTGRES_PASSWORD="test", POSTGRES_DB="inference_test",
             MODEL_SERVICE_RW_PASSWORD="test", JWT_KEY_ID="test-key", JWT_ISSUER="user-service",
             JWT_AUDIENCE="inference-platform", JWT_PRIVATE_KEY_FILE=str(self.results / "keys" / "jwt.pem"),

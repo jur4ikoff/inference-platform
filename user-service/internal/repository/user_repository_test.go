@@ -561,8 +561,7 @@ func repositoryFixture(t *allure.Context, missing string, failure error) (*testu
 	user := testutil.UserMother{}.Regular()
 	id := pgtype.UUID{Bytes: uuid.MustParse(string(user.ID)), Valid: true}
 	stamp := pgtype.Timestamptz{Time: user.CreatedAt, Valid: true}
-	shortUser := []any{id, stamp, stamp, user.Firstname, user.Lastname, user.Email, user.PasswordHash, "user", int64(1)}
-	longUser := []any{id, stamp, stamp, user.Firstname, user.Lastname, user.Email, user.Login, user.PasswordHash, "user", int64(1)}
+	userRow := []any{id, stamp, stamp, user.Firstname, user.Lastname, user.Login, user.Email, user.PasswordHash, "user", int64(1)}
 	role := []any{int32(1), "developer", pgtype.Text{}, false, true, true, true, true, true, true, true, true, true, true}
 	project := []any{id, "demo", "description"}
 	row := func(_ context.Context, sql string, _ ...interface{}) pgx.Row {
@@ -576,10 +575,9 @@ func repositoryFixture(t *allure.Context, missing string, failure error) (*testu
 		switch {
 		case strings.Contains(sql, "-- name: FindUserByEmailForUpdate "):
 			return testutil.Row{Err: pgx.ErrNoRows}
-		case strings.Contains(sql, "-- name: CreateUser "), strings.Contains(sql, "-- name: CreateAdminUser "), strings.Contains(sql, "-- name: FindUserByLogin "):
-			values = longUser
-		case strings.Contains(sql, "-- name: FindUserByEmail "), strings.Contains(sql, "-- name: GetUserByID "), strings.Contains(sql, "-- name: UpdateUser "), strings.Contains(sql, "-- name: UpdatePlatformRole "):
-			values = shortUser
+		case strings.Contains(sql, "-- name: CreateUser "), strings.Contains(sql, "-- name: CreateAdminUser "), strings.Contains(sql, "-- name: FindUserByLogin "),
+			strings.Contains(sql, "-- name: FindUserByEmail "), strings.Contains(sql, "-- name: GetUserByID "), strings.Contains(sql, "-- name: UpdateUser "), strings.Contains(sql, "-- name: UpdatePlatformRole "):
+			values = userRow
 		case strings.Contains(sql, "-- name: GetAuthState "), strings.Contains(sql, "-- name: UpdatePasswordHashIfCurrent "):
 			values = []any{id, "user", int64(1)}
 		case strings.Contains(sql, "-- name: GetVisibleUser "):

@@ -1,5 +1,18 @@
 # Applied after the shared test stand for full pipeline runs.
 services:
+  user-service:
+    environment:
+      APP_ENV: local
+      LOGIN_LOCK_DURATION: 5s
+      MFA_SMTP_ADDR: mailpit:1025
+      MFA_SMTP_FROM: auth@example.test
+    depends_on:
+      mailpit:
+        condition: service_healthy
+
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+
   inference-service:
     environment:
       INFERENCE_SERVER_IMAGE: ${TEST_MODEL_IMAGE:?set TEST_MODEL_IMAGE}

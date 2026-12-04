@@ -3,12 +3,13 @@ from contextlib import contextmanager, nullcontext, redirect_stdout
 from http import HTTPStatus
 import http.client
 import json
+import os
 import signal
 import subprocess
 import time
 import unittest
 
-from prepare_test_database import ADMIN_LOGIN, ADMIN_PASSWORD, RESULTS
+from prepare_test_database import ADMIN_LOGIN, RESULTS
 
 
 MODEL_REPOSITORY = "ggml-org/tiny-llamas"
@@ -43,7 +44,7 @@ class ModelLifecycleTest(unittest.TestCase):
         project_path = f"/api/v1/projects/{project}"
         _, login = self.request(
             "POST", "/api/v1/auth/login", HTTPStatus.OK,
-            body={"login": ADMIN_LOGIN, "password": ADMIN_PASSWORD},
+            body={"login": ADMIN_LOGIN, "password": os.environ["TEST_ADMIN_PASSWORD"]},
         )
         self.token = login["access_token"]
         self.assertTrue(self.token)
