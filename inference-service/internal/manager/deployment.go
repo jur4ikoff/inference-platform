@@ -86,24 +86,9 @@ func (m *DeploymentManager) Run(ctx context.Context) error {
 func (m *DeploymentManager) watch(ctx context.Context, since *time.Time) error {
 	streamCtx, cancelStream := context.WithCancel(ctx)
 	defer cancelStream()
-	connected := make(chan client.EventsResult, 1)
-	cursor := since.Format(time.RFC3339Nano)
-	go func() {
-		connected <- m.runtime.WatchContainerEvents(streamCtx, cursor)
-	}()
-	timer := time.NewTimer(m.config.OperationTimeout)
-	defer timer.Stop()
-	var stream client.EventsResult
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return errors.New("timed out connecting to Docker events")
-	case stream = <-connected:
-	}
-	timer.Stop()
-	if stream.Messages == nil && stream.Err == nil {
-		return errors.New("Docker returned an empty event stream")
+	stream, err := m.connectEvents(streamCtx, *since)
+	if err != nil {
+		return err
 	}
 	m.reconcileAndLog(ctx)
 	ticker := time.NewTicker(m.config.SyncInterval)
@@ -112,8 +97,9 @@ func (m *DeploymentManager) watch(ctx context.Context, since *time.Time) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case err, ok := <-stream.Err:
-			if !ok || err == nil {
+		case err := <-stream.Err:
+			// A closed error channel also yields a nil error.
+			if err == nil {
 				return io.EOF
 			}
 			return err
@@ -121,16 +107,23 @@ func (m *DeploymentManager) watch(ctx context.Context, since *time.Time) error {
 			if !ok {
 				return io.EOF
 			}
-			if err := m.HandleEvent(ctx, event); err != nil {
-				return fmt.Errorf("handle Docker event: %w", err)
-			}
-			if timestamp := eventTime(event); timestamp.After(*since) {
-				*since = timestamp
+			if err := m.processEvent(ctx, event, since); err != nil {
+				return err
 			}
 		case <-ticker.C:
 			m.reconcileAndLog(ctx)
 		}
 	}
+}
+
+func (m *DeploymentManager) processEvent(ctx context.Context, event events.Message, since *time.Time) error {
+	if err := m.HandleEvent(ctx, event); err != nil {
+		return fmt.Errorf("handle Docker event: %w", err)
+	}
+	if timestamp := eventTime(event); timestamp.After(*since) {
+		*since = timestamp
+	}
+	return nil
 }
 
 func (m *DeploymentManager) reconcileAndLog(ctx context.Context) {
@@ -193,65 +186,78 @@ func (m *DeploymentManager) HandleEvent(ctx context.Context, event events.Messag
 
 func (m *DeploymentManager) reconcileContainer(ctx context.Context, previous domain.DeploymentState, event *events.Message) error {
 	info, err := m.runtime.GetContainer(ctx, previous.ContainerID)
-	next := previous.Status
-	switch {
-	case errdefs.IsNotFound(err):
-		next = domain.StatusStopped
-	case err != nil:
-		return fmt.Errorf("inspect container: %w", err)
-	case info.Container.State == nil:
-		return errors.New("Docker returned no container state")
-	default:
-		state := info.Container.State
-		switch {
-		case state.Restarting || state.Status == container.StateRemoving:
-			next = domain.StatusStopping
-		case state.Running:
-			if event != nil && event.Action == events.ActionKill {
-				if !isStopSignal(event.Actor.Attributes["signal"], info.Container.Config) {
-					return nil
-				}
-				// Replayed events from an earlier run must not stop a restarted container.
-				if startedAt, err := time.Parse(time.RFC3339Nano, state.StartedAt); err == nil && !eventTime(*event).IsZero() && eventTime(*event).Before(startedAt) {
-					return nil
-				}
-				next = domain.StatusStopping
-			} else if event != nil && (event.Action == events.ActionStart || event.Action == events.ActionRestart) {
-				next = domain.StatusStarted
-			} else if previous.Status != domain.StatusStopping && previous.Status != domain.StatusRunning {
-				next = domain.StatusStarted
-			}
-		case state.Status == container.StateExited || state.Status == container.StateDead || state.Dead:
-			next = domain.StatusStopped
-		}
+	next, skip, statusErr := reconciledStatus(previous.Status, info, event, err)
+	if statusErr != nil || skip {
+		return statusErr
 	}
-	active := err == nil && info.Container.State != nil && info.Container.State.Running &&
-		!info.Container.State.Paused && !info.Container.State.Restarting &&
-		(next == domain.StatusStarted || next == domain.StatusRunning)
+	active := err == nil && routesToContainer(info.Container.State, next)
 	if !active && m.routes != nil {
 		m.routes.Remove(previous.ID)
 	}
 	if next != previous.Status {
-		updated, err := m.repo.UpdateDeploymentStatus(ctx, previous, next)
-		if err != nil {
+		updated, err := m.storeDeploymentStatus(ctx, previous, next)
+		if err != nil || !updated {
 			return err
 		}
-		if !updated {
-			return nil
-		}
-		log.Ctx(ctx).Info().Str("deployment_id", previous.ID.String()).
-			Str("container_id", previous.ContainerID).Str("from", string(previous.Status)).
-			Str("to", string(next)).Msg("deployment status changed")
 	}
-	if active && m.routes != nil {
-		endpoint, err := m.runtime.ContainerEndpoint(info)
-		if err != nil {
-			return fmt.Errorf("resolve container endpoint: %w", err)
-		}
+	if active {
 		previous.Status = next
-		return m.routes.Upsert(previous, endpoint)
+		return m.installContainerRoute(previous, info)
 	}
 	return nil
+}
+
+func reconciledStatus(previous domain.Status, info client.ContainerInspectResult, event *events.Message, err error) (domain.Status, bool, error) {
+	switch {
+	case errdefs.IsNotFound(err):
+		return domain.StatusStopped, false, nil
+	case err != nil:
+		return previous, false, fmt.Errorf("inspect container: %w", err)
+	case info.Container.State == nil:
+		return previous, false, errors.New("Docker returned no container state")
+	}
+	state := info.Container.State
+	switch {
+	case state.Restarting || state.Status == container.StateRemoving:
+		return domain.StatusStopping, false, nil
+	case state.Running:
+		next, skip := runningContainerStatus(previous, info, event)
+		return next, skip, nil
+	case state.Status == container.StateExited || state.Status == container.StateDead || state.Dead:
+		return domain.StatusStopped, false, nil
+	default:
+		return previous, false, nil
+	}
+}
+
+func runningContainerStatus(previous domain.Status, info client.ContainerInspectResult, event *events.Message) (domain.Status, bool) {
+	if event != nil {
+		switch event.Action {
+		case events.ActionKill:
+			if !isStopSignal(event.Actor.Attributes["signal"], info.Container.Config) || staleContainerEvent(*event, info.Container.State.StartedAt) {
+				return previous, true
+			}
+			return domain.StatusStopping, false
+		case events.ActionStart, events.ActionRestart:
+			return domain.StatusStarted, false
+		}
+	}
+	if previous != domain.StatusStopping && previous != domain.StatusRunning {
+		return domain.StatusStarted, false
+	}
+	return previous, false
+}
+
+func staleContainerEvent(event events.Message, started string) bool {
+	// Replayed events from an earlier run must not stop a restarted container.
+	startedAt, err := time.Parse(time.RFC3339Nano, started)
+	timestamp := eventTime(event)
+	return err == nil && !timestamp.IsZero() && timestamp.Before(startedAt)
+}
+
+func routesToContainer(state *container.State, status domain.Status) bool {
+	return state != nil && state.Running && !state.Paused && !state.Restarting &&
+		(status == domain.StatusStarted || status == domain.StatusRunning)
 }
 
 func isStopSignal(signal string, cfg *container.Config) bool {
@@ -287,4 +293,49 @@ func eventTime(event events.Message) time.Time {
 		return time.Unix(event.Time, 0)
 	}
 	return time.Time{}
+}
+
+func (m *DeploymentManager) connectEvents(streamCtx context.Context, since time.Time) (client.EventsResult, error) {
+	connected := make(chan client.EventsResult, 1)
+	cursor := since.Format(time.RFC3339Nano)
+	go func() {
+		connected <- m.runtime.WatchContainerEvents(streamCtx, cursor)
+	}()
+	timer := time.NewTimer(m.config.OperationTimeout)
+	defer timer.Stop()
+	var stream client.EventsResult
+	select {
+	case <-streamCtx.Done():
+		return client.EventsResult{}, streamCtx.Err()
+	case <-timer.C:
+		return client.EventsResult{}, errors.New("timed out connecting to Docker events")
+	case stream = <-connected:
+	}
+	timer.Stop()
+	if stream.Messages == nil && stream.Err == nil {
+		return client.EventsResult{}, errors.New("Docker returned an empty event stream")
+	}
+	return stream, nil
+}
+
+func (m *DeploymentManager) storeDeploymentStatus(ctx context.Context, previous domain.DeploymentState, next domain.Status) (bool, error) {
+	updated, err := m.repo.UpdateDeploymentStatus(ctx, previous, next)
+	if err != nil || !updated {
+		return updated, err
+	}
+	log.Ctx(ctx).Info().Str("deployment_id", previous.ID.String()).
+		Str("container_id", previous.ContainerID).Str("from", string(previous.Status)).
+		Str("to", string(next)).Msg("deployment status changed")
+	return true, nil
+}
+
+func (m *DeploymentManager) installContainerRoute(state domain.DeploymentState, info client.ContainerInspectResult) error {
+	if m.routes == nil {
+		return nil
+	}
+	endpoint, err := m.runtime.ContainerEndpoint(info)
+	if err != nil {
+		return fmt.Errorf("resolve container endpoint: %w", err)
+	}
+	return m.routes.Upsert(state, endpoint)
 }

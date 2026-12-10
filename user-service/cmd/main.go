@@ -20,6 +20,7 @@ import (
 	"github.com/jur4ikoff/user-service/internal/service"
 	"github.com/jur4ikoff/utils/metrics"
 	"github.com/jur4ikoff/utils/telemetry"
+	"github.com/rs/zerolog"
 )
 
 func main() {
@@ -83,66 +84,17 @@ func run() error {
 		Bool("tracing_enabled", cfg.Telemetry.Enabled).
 		Msg("user service configuration loaded")
 
-	users := repository.NewUserRepository(pool)
-	privateKey, err := infrastructure.LoadRSAPrivateKey(cfg.JWTPrivateKeyPath)
+	router, err := newUserRouter(cfg, pool)
 	if err != nil {
-		return fmt.Errorf("load JWT private key: %w", err)
+		return err
 	}
-	tokens, err := infrastructure.NewTokenManager(privateKey, cfg.JWTKeyID, cfg.JWTIssuer, cfg.JWTAudience)
-	if err != nil {
-		return fmt.Errorf("initialize JWT signer: %w", err)
-	}
-	var mailer service.VerificationMailer
-	if cfg.MFASMTPAddr != "" {
-		mailer, err = infrastructure.NewVerificationMailer(cfg.MFASMTPAddr, cfg.MFASMTPFrom, cfg.MFASMTPUsername, cfg.MFASMTPPassword, cfg.Environment != "local")
-		if err != nil {
-			return fmt.Errorf("configure verification email: %w", err)
-		}
-	}
-	userService := service.NewUserService(
-		users,
-		infrastructure.NewPasswordHasherWithQueue(
-			cfg.PasswordWorkers, cfg.PasswordQueueSize, cfg.PasswordQueueWait, cfg.PasswordHashFast,
-		),
-		tokens,
-		infrastructure.IDGenerator{},
-		infrastructure.Clock{},
-		cfg.AccessTokenTTL,
-		service.NewLoginSecurity(users, mailer, cfg.LoginLockDuration),
-	)
-	projects := repository.NewProjectRepository(pool)
-	router := api.NewRouter(
-		handler.NewAuthHandler(userService, service.NewProjectTokenService(projects, tokens, cfg.AccessTokenTTL, infrastructure.Clock{})),
-		handler.NewUserHandler(userService, service.NewPlatformRoleService(users)),
-		handler.NewProjectHandler(service.NewProjectService(projects)),
-		handler.NewRoleHandler(service.NewRoleService(repository.NewRoleRepository(pool))),
-		cfg.Version,
-	)
+	return serve(ctx, cfg, logger, pool, router)
+}
+
+func serve(ctx context.Context, cfg config.Config, logger zerolog.Logger, pool *pgxpool.Pool, router http.Handler) error {
 	var ready atomic.Bool
 	ready.Store(true)
-	root := http.NewServeMux()
-	appMetrics := metrics.New()
-	root.Handle("GET /metrics", appMetrics.Handler())
-	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	root.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		if !ready.Load() {
-			http.Error(w, "not ready", http.StatusServiceUnavailable)
-			return
-		}
-		checkCtx, cancel := context.WithTimeout(r.Context(), time.Second)
-		defer cancel()
-		if err := pool.Ping(checkCtx); err != nil {
-			http.Error(w, "not ready", http.StatusServiceUnavailable)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	})
-	root.Handle("/", appMetrics.InstrumentHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost || r.Method == http.MethodPatch || r.Method == http.MethodPut {
-			r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-		}
-		router.ServeHTTP(w, r)
-	})))
+	root := userHTTPHandler(pool, router, &ready)
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           telemetry.HTTPHandler(api.LogRequests(logger, http.TimeoutHandler(root, cfg.RequestTimeout, "request timed out")), "user-service"),
@@ -184,4 +136,70 @@ func checkSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		return errors.New("required UserService tables are missing")
 	}
 	return nil
+}
+
+func newUserRouter(cfg config.Config, pool *pgxpool.Pool) (http.Handler, error) {
+	users := repository.NewUserRepository(pool)
+	privateKey, err := infrastructure.LoadRSAPrivateKey(cfg.JWTPrivateKeyPath)
+	if err != nil {
+		return nil, fmt.Errorf("load JWT private key: %w", err)
+	}
+	tokens, err := infrastructure.NewTokenManager(privateKey, cfg.JWTKeyID, cfg.JWTIssuer, cfg.JWTAudience)
+	if err != nil {
+		return nil, fmt.Errorf("initialize JWT signer: %w", err)
+	}
+	var mailer service.VerificationMailer
+	if cfg.MFASMTPAddr != "" {
+		mailer, err = infrastructure.NewVerificationMailer(cfg.MFASMTPAddr, cfg.MFASMTPFrom, cfg.MFASMTPUsername, cfg.MFASMTPPassword, cfg.Environment != "local")
+		if err != nil {
+			return nil, fmt.Errorf("configure verification email: %w", err)
+		}
+	}
+	userService := service.NewUserService(
+		users,
+		infrastructure.NewPasswordHasherWithQueue(
+			cfg.PasswordWorkers, cfg.PasswordQueueSize, cfg.PasswordQueueWait, cfg.PasswordHashFast,
+		),
+		tokens,
+		infrastructure.IDGenerator{},
+		infrastructure.Clock{},
+		cfg.AccessTokenTTL,
+		service.NewLoginSecurity(users, mailer, cfg.LoginLockDuration),
+	)
+	projects := repository.NewProjectRepository(pool)
+	router := api.NewRouter(
+		handler.NewAuthHandler(userService, service.NewProjectTokenService(projects, tokens, cfg.AccessTokenTTL, infrastructure.Clock{})),
+		handler.NewUserHandler(userService, service.NewPlatformRoleService(users)),
+		handler.NewProjectHandler(service.NewProjectService(projects)),
+		handler.NewRoleHandler(service.NewRoleService(repository.NewRoleRepository(pool))),
+		cfg.Version,
+	)
+	return router, nil
+}
+
+func userHTTPHandler(pool *pgxpool.Pool, router http.Handler, ready *atomic.Bool) http.Handler {
+	root := http.NewServeMux()
+	appMetrics := metrics.New()
+	root.Handle("GET /metrics", appMetrics.Handler())
+	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	root.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if !ready.Load() {
+			http.Error(w, "not ready", http.StatusServiceUnavailable)
+			return
+		}
+		checkCtx, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		if err := pool.Ping(checkCtx); err != nil {
+			http.Error(w, "not ready", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	root.Handle("/", appMetrics.InstrumentHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost || r.Method == http.MethodPatch || r.Method == http.MethodPut {
+			r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		}
+		router.ServeHTTP(w, r)
+	})))
+	return root
 }

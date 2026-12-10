@@ -77,33 +77,11 @@ func Load() (Config, error) {
 	if accessTokenTTL > 30*time.Minute {
 		return Config{}, errors.New("ACCESS_TOKEN_TTL must not exceed 30m")
 	}
-	passwordWorkers, err := boundedInt("PASSWORD_HASH_WORKERS", 2, 1, 8)
+	password, err := loadPasswordSettings(environment, requestTimeout)
 	if err != nil {
 		return Config{}, err
 	}
-	passwordQueueSize, err := boundedInt("PASSWORD_HASH_QUEUE_SIZE", 1000, 0, 10000)
-	if err != nil {
-		return Config{}, err
-	}
-	passwordQueueWait, err := positiveDuration("PASSWORD_HASH_QUEUE_WAIT", min(8*time.Second, requestTimeout-requestTimeout/5))
-	if err != nil {
-		return Config{}, err
-	}
-	if passwordQueueWait > requestTimeout {
-		return Config{}, errors.New("PASSWORD_HASH_QUEUE_WAIT must not exceed REQUEST_TIMEOUT")
-	}
-	passwordHashFast, err := optionalBool("PASSWORD_HASH_FAST", false)
-	if err != nil {
-		return Config{}, err
-	}
-	if passwordHashFast && environment != "local" {
-		return Config{}, errors.New("PASSWORD_HASH_FAST requires APP_ENV=local")
-	}
-	maxConns, err := boundedInt("DB_MAX_CONNS", 10, 1, 100)
-	if err != nil {
-		return Config{}, err
-	}
-	minConns, err := boundedInt("DB_MIN_CONNS", 0, 0, maxConns)
+	maxConns, minConns, err := databaseConnections()
 	if err != nil {
 		return Config{}, err
 	}
@@ -130,10 +108,10 @@ func Load() (Config, error) {
 		JWTIssuer:         envOrDefault("JWT_ISSUER", "user-service"),
 		JWTAudience:       envOrDefault("JWT_AUDIENCE", "inference-platform"),
 		AccessTokenTTL:    accessTokenTTL,
-		PasswordWorkers:   passwordWorkers,
-		PasswordQueueSize: passwordQueueSize,
-		PasswordQueueWait: passwordQueueWait,
-		PasswordHashFast:  passwordHashFast,
+		PasswordWorkers:   password.workers,
+		PasswordQueueSize: password.queueSize,
+		PasswordQueueWait: password.queueWait,
+		PasswordHashFast:  password.fast,
 		LoginLockDuration: loginLockDuration,
 		MFASMTPAddr:       requiredEnv("MFA_SMTP_ADDR"),
 		MFASMTPFrom:       requiredEnv("MFA_SMTP_FROM"),
@@ -143,13 +121,20 @@ func Load() (Config, error) {
 		Telemetry:         telemetry,
 	}
 
-	if config.DatabaseURL == "" {
-		return Config{}, errors.New("DATABASE_URL is required")
-	}
-	if config.JWTPrivateKeyPath == "" || config.JWTKeyID == "" {
-		return Config{}, errors.New("JWT_PRIVATE_KEY_PATH and JWT_KEY_ID are required")
+	if err := config.validateRequired(); err != nil {
+		return Config{}, err
 	}
 	return config, nil
+}
+
+func (c Config) validateRequired() error {
+	if c.DatabaseURL == "" {
+		return errors.New("DATABASE_URL is required")
+	}
+	if c.JWTPrivateKeyPath == "" || c.JWTKeyID == "" {
+		return errors.New("JWT_PRIVATE_KEY_PATH and JWT_KEY_ID are required")
+	}
+	return nil
 }
 
 func LoadBootstrap() (BootstrapConfig, error) {
@@ -282,4 +267,48 @@ func defaultLogLevel(environment string) string {
 		return "debug"
 	}
 	return "info"
+}
+
+type passwordSettings struct {
+	workers, queueSize int
+	queueWait          time.Duration
+	fast               bool
+}
+
+func loadPasswordSettings(environment string, requestTimeout time.Duration) (passwordSettings, error) {
+	passwordWorkers, err := boundedInt("PASSWORD_HASH_WORKERS", 2, 1, 8)
+	if err != nil {
+		return passwordSettings{}, err
+	}
+	passwordQueueSize, err := boundedInt("PASSWORD_HASH_QUEUE_SIZE", 1000, 0, 10000)
+	if err != nil {
+		return passwordSettings{}, err
+	}
+	passwordQueueWait, err := positiveDuration("PASSWORD_HASH_QUEUE_WAIT", min(8*time.Second, requestTimeout-requestTimeout/5))
+	if err != nil {
+		return passwordSettings{}, err
+	}
+	if passwordQueueWait > requestTimeout {
+		return passwordSettings{}, errors.New("PASSWORD_HASH_QUEUE_WAIT must not exceed REQUEST_TIMEOUT")
+	}
+	passwordHashFast, err := optionalBool("PASSWORD_HASH_FAST", false)
+	if err != nil {
+		return passwordSettings{}, err
+	}
+	if passwordHashFast && environment != "local" {
+		return passwordSettings{}, errors.New("PASSWORD_HASH_FAST requires APP_ENV=local")
+	}
+	return passwordSettings{passwordWorkers, passwordQueueSize, passwordQueueWait, passwordHashFast}, nil
+}
+
+func databaseConnections() (int, int, error) {
+	maxConns, err := boundedInt("DB_MAX_CONNS", 10, 1, 100)
+	if err != nil {
+		return 0, 0, err
+	}
+	minConns, err := boundedInt("DB_MIN_CONNS", 0, 0, maxConns)
+	if err != nil {
+		return 0, 0, err
+	}
+	return maxConns, minConns, nil
 }

@@ -114,41 +114,49 @@ func (d *dockerMetrics) write(parent context.Context, w io.Writer) {
 			success = 0
 			continue
 		}
-		name := s.item.ID
-		if len(s.item.Names) > 0 {
-			name = strings.TrimPrefix(s.item.Names[0], "/")
-		}
-		labels := fmt.Sprintf("container=%s,container_id=%s,compose_project=%s,compose_service=%s", strconv.Quote(name), strconv.Quote(s.item.ID), strconv.Quote(s.item.Labels["com.docker.compose.project"]), strconv.Quote(s.item.Labels["com.docker.compose.service"]))
-		memory := s.stats.Memory.Usage
-		inactive := s.stats.Memory.Stats["inactive_file"]
-		if inactive == 0 {
-			inactive = s.stats.Memory.Stats["total_inactive_file"]
-		}
-		if memory >= inactive {
-			memory -= inactive
-		}
-		_, _ = fmt.Fprintf(w, "platform_container_cpu_usage_seconds_total{%s} %g\nplatform_container_memory_working_set_bytes{%s} %d\n", labels, float64(s.stats.CPU.Usage.Total)/1e9, labels, memory)
-		var read, write uint64
-		var hasRead, hasWrite bool
-		for _, device := range s.stats.BlockIO.ServiceBytes {
-			if device.Value == nil {
-				continue
-			}
-			switch strings.ToLower(device.Operation) {
-			case "read":
-				read += *device.Value
-				hasRead = true
-			case "write":
-				write += *device.Value
-				hasWrite = true
-			}
-		}
-		if hasRead {
-			_, _ = fmt.Fprintf(w, "platform_container_block_read_bytes_total{%s} %d\n", labels, read)
-		}
-		if hasWrite {
-			_, _ = fmt.Fprintf(w, "platform_container_block_write_bytes_total{%s} %d\n", labels, write)
-		}
+		writeContainerSample(w, s.item, s.stats)
 	}
 	_, _ = fmt.Fprintf(w, "platform_container_usage_scrape_success %d\n", success)
+}
+
+func writeContainerSample(w io.Writer, item dockerContainer, stats dockerStats) {
+	name := item.ID
+	if len(item.Names) > 0 {
+		name = strings.TrimPrefix(item.Names[0], "/")
+	}
+	labels := fmt.Sprintf("container=%s,container_id=%s,compose_project=%s,compose_service=%s", strconv.Quote(name), strconv.Quote(item.ID), strconv.Quote(item.Labels["com.docker.compose.project"]), strconv.Quote(item.Labels["com.docker.compose.service"]))
+	memory := stats.Memory.Usage
+	inactive := stats.Memory.Stats["inactive_file"]
+	if inactive == 0 {
+		inactive = stats.Memory.Stats["total_inactive_file"]
+	}
+	if memory >= inactive {
+		memory -= inactive
+	}
+	_, _ = fmt.Fprintf(w, "platform_container_cpu_usage_seconds_total{%s} %g\nplatform_container_memory_working_set_bytes{%s} %d\n", labels, float64(stats.CPU.Usage.Total)/1e9, labels, memory)
+	writeBlockIO(w, labels, stats)
+}
+
+func writeBlockIO(w io.Writer, labels string, stats dockerStats) {
+	var read, write uint64
+	var hasRead, hasWrite bool
+	for _, device := range stats.BlockIO.ServiceBytes {
+		if device.Value == nil {
+			continue
+		}
+		switch strings.ToLower(device.Operation) {
+		case "read":
+			read += *device.Value
+			hasRead = true
+		case "write":
+			write += *device.Value
+			hasWrite = true
+		}
+	}
+	if hasRead {
+		_, _ = fmt.Fprintf(w, "platform_container_block_read_bytes_total{%s} %d\n", labels, read)
+	}
+	if hasWrite {
+		_, _ = fmt.Fprintf(w, "platform_container_block_write_bytes_total{%s} %d\n", labels, write)
+	}
 }

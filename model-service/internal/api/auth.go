@@ -9,6 +9,7 @@ import (
 
 	"github.com/jur4ikoff/model-service/internal/auth"
 	"github.com/jur4ikoff/model-service/internal/service"
+	"github.com/jur4ikoff/utils/authjwt"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc/metadata"
 )
@@ -60,14 +61,22 @@ func protectedAction(r *http.Request) (project, action string, ok bool) {
 		return "", "", false
 	}
 	project = parts[3]
-	if parts[4] == "deployments" && r.Method == http.MethodGet && (len(parts) == 5 || (len(parts) == 6 && parts[5] == "history")) {
+	if isDeploymentHistoryRead(r.Method, parts) {
 		return project, "read", true
 	}
 	if parts[4] != "models" {
 		return "", "", false
 	}
-	deployment := len(parts) == 7 && parts[6] == "deployment"
-	switch r.Method {
+	return modelAction(project, r.Method, len(parts) == 7 && parts[6] == "deployment")
+}
+
+func isDeploymentHistoryRead(method string, parts []string) bool {
+	return parts[4] == "deployments" && method == http.MethodGet &&
+		(len(parts) == 5 || (len(parts) == 6 && parts[5] == "history"))
+}
+
+func modelAction(project, method string, deployment bool) (string, string, bool) {
+	switch method {
 	case http.MethodGet:
 		return project, "read", true
 	case http.MethodPost:
@@ -97,7 +106,10 @@ func allowed(principal auth.Principal, project, action string) bool {
 	if principal.Project == nil || principal.Project.Name != project {
 		return false
 	}
-	p := principal.Project.Permissions
+	return permitsModelAction(principal.Project.Permissions, action)
+}
+
+func permitsModelAction(p authjwt.Permissions, action string) bool {
 	if p.AllPermissions {
 		return true
 	}

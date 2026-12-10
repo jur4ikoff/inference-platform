@@ -341,7 +341,7 @@ def verify_smoke(results, database):
     print("Smoke verified HTTP 201 and 422 and exactly one persisted model.", flush=True)
 
 
-def suite(args):
+def suite(args, stress_settings=None):
     info = docker_json("info", "--format", "{{json .}}")
     machine = {key: info[key] for key in ("NCPU", "MemTotal", "Architecture", "ServerVersion")}
     if args.generator_cpus and max(cpu_indices(args.generator_cpus)) >= machine["NCPU"]:
@@ -384,6 +384,9 @@ def suite(args):
                 "request_timeout": REQUEST_TIMEOUT_SECONDS, "reach_timeout": REACH_TIMEOUT_SECONDS,
                 "rps_window": RPS_WINDOW_SECONDS, "seed": RANDOM_SEED,
             }
+            if stress_settings:
+                profile_config.update(stress_settings)
+                account_count = profile_config["peak_users"]
         else:
             account_count = args.steps[-1] if profile == "ramp" else settings["users"]
             default_spawn_rate = RAMP_SPAWN_RATE if profile == "ramp" else DEFAULT_SPAWN_RATE
@@ -398,6 +401,9 @@ def suite(args):
         elif selected == "ramp":
             run("ramp", invalid_per_block=0)
         elif selected == "stress":
+            run("stress")
+        elif selected == "ramp-stress":
+            run("ramp", invalid_per_block=0, compare_ramp_levels=True)
             run("stress")
         elif selected in ENDURANCE_MIX:
             run(selected, users=users, invalid_per_block=ENDURANCE_MIX[selected], baseline_from_ramp=False)
@@ -428,11 +434,11 @@ def positive_int(value):
     return count
 
 
-def cli():
+def cli(argv=None, *, stress_settings=None):
     parser = argparse.ArgumentParser(description=__doc__, argument_default=argparse.SUPPRESS)
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--smoke", action="store_true", default=False, help="run one user through both creation paths")
-    selection.add_argument("--profile", choices=("ramp", "stress", *ENDURANCE_MIX), default=None,
+    selection.add_argument("--profile", choices=("ramp", "stress", "ramp-stress", *ENDURANCE_MIX), default=None,
                            help="run only the selected profile (default: all five)")
     parser.add_argument("--output", type=Path, default=ROOT / "test-results" / "lab4")
     parser.add_argument("--generator-cpus", default=None, help="optional Docker CPU list or ranges for Locust")
@@ -455,7 +461,7 @@ def cli():
         defaults[name.replace("-", "_")] = default
         parser.add_argument(f"--{name}", type=positive_int, help=f"{name.replace('-', ' ')} (default {default})")
     parser.add_argument("--max-errors", type=float, help=f"unexpected error rate limit (default {MAX_ERROR_RATE})")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.profile == "stress" and (supplied := vars(args).keys() & defaults.keys()):
         options = ", ".join(f"--{name.replace('_', '-')}" for name in sorted(supplied))
         parser.error(f"Configure stress in stress-test/run.py. Unsupported stress options are {options}")
@@ -463,7 +469,7 @@ def cli():
         vars(args).setdefault(name, default)
     if args.steps != sorted(set(args.steps)):
         parser.error("--steps must be strictly increasing")
-    if not args.smoke and args.profile in (None, "stress"):
+    if not args.smoke and args.profile in (None, "stress", "ramp-stress"):
         if not 0 < STRESS_BASE_USERS < STRESS_PEAK_USERS:
             parser.error("Stress requires 0 < STRESS_BASE_USERS < STRESS_PEAK_USERS")
         if min(STRESS_BASE_SECONDS, STRESS_PEAK_SECONDS, STRESS_RECOVERY_SECONDS) <= 0:
@@ -472,7 +478,7 @@ def cli():
         parser.error("--max-errors must be in (0, 1]")
     signal.signal(signal.SIGTERM, interrupt)
     try:
-        suite(args)
+        suite(args, stress_settings)
     except (OSError, RuntimeError, subprocess.CalledProcessError, ValueError) as error:
         print(error, file=sys.stderr)
         return 1

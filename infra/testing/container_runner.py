@@ -47,7 +47,7 @@ def run_e2e(*, capture=False):
             "/opt/bdd/bin/behave", "--no-color", "--no-capture",
             str(SCRIPTS / "e2e" / "authentication"),
         ], env=dict(os.environ, PYTHONPATH=str(SCRIPTS)), stdout=log, stderr=subprocess.STDOUT)
-    models = run_model_e2e(capture=capture)
+    models = run_model_e2e(capture=capture, collect_traces=True)
     return auth.returncode or models
 
 

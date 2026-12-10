@@ -148,24 +148,32 @@ func (r *UserRepository) BootstrapAdmin(ctx context.Context, user domain.User) (
 	if !errors.Is(findErr, pgx.ErrNoRows) {
 		return domain.User{}, false, findErr
 	}
-	n, err := q.CountAdmins(ctx)
+	saved, err := createBootstrapAdmin(ctx, q, id, user)
 	if err != nil {
-		return domain.User{}, false, err
-	}
-	if n != 0 {
-		return domain.User{}, false, domain.ErrBootstrapAdminExists
-	}
-	row, err := q.CreateAdminUser(ctx, postgres.CreateAdminUserParams{ID: id, Email: user.Email, Login: user.Login, PasswordHash: user.PasswordHash, Firstname: user.Firstname, Lastname: user.Lastname, CreatedAt: pgtype.Timestamptz{Time: user.CreatedAt, Valid: true}, UpdatedAt: pgtype.Timestamptz{Time: user.UpdatedAt, Valid: true}})
-	if err != nil {
-		return domain.User{}, false, userError(err)
-	}
-	if err = auditUser(ctx, q, id, "user.bootstrap_admin_created"); err != nil {
 		return domain.User{}, false, err
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return domain.User{}, false, err
 	}
-	return mapUser(row), false, nil
+	return saved, false, nil
+}
+
+func createBootstrapAdmin(ctx context.Context, q *postgres.Queries, id pgtype.UUID, user domain.User) (domain.User, error) {
+	n, err := q.CountAdmins(ctx)
+	if err != nil {
+		return domain.User{}, err
+	}
+	if n != 0 {
+		return domain.User{}, domain.ErrBootstrapAdminExists
+	}
+	row, err := q.CreateAdminUser(ctx, postgres.CreateAdminUserParams{ID: id, Email: user.Email, Login: user.Login, PasswordHash: user.PasswordHash, Firstname: user.Firstname, Lastname: user.Lastname, CreatedAt: pgtype.Timestamptz{Time: user.CreatedAt, Valid: true}, UpdatedAt: pgtype.Timestamptz{Time: user.UpdatedAt, Valid: true}})
+	if err != nil {
+		return domain.User{}, userError(err)
+	}
+	if err = auditUser(ctx, q, id, "user.bootstrap_admin_created"); err != nil {
+		return domain.User{}, err
+	}
+	return mapUser(row), nil
 }
 
 func (r *UserRepository) FindByEmail(ctx context.Context, email string) (domain.User, error) {
@@ -246,24 +254,8 @@ func (r *UserRepository) Delete(ctx context.Context, id domain.UserID) error {
 	if err != nil {
 		return userError(err)
 	}
-	if role == "admin" {
-		n, e := q.CountOtherAdmins(ctx, uid)
-		if e != nil {
-			return e
-		}
-		if n == 0 {
-			return domain.ErrLastAdministrator
-		}
-	}
-	if _, err = q.LockUserProjects(ctx, uid); err != nil {
+	if err := checkUserDeletion(ctx, q, uid, role); err != nil {
 		return err
-	}
-	n, err := q.CountOrphanedProjects(ctx, uid)
-	if err != nil {
-		return err
-	}
-	if n > 0 {
-		return domain.ErrLastTeamlead
 	}
 	count, err := q.DeleteUser(ctx, uid)
 	if err != nil {
@@ -276,6 +268,36 @@ func (r *UserRepository) Delete(ctx context.Context, id domain.UserID) error {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func checkUserDeletion(ctx context.Context, q *postgres.Queries, uid pgtype.UUID, role string) error {
+	if role == "admin" {
+		if err := requireOtherAdministrator(ctx, q, uid); err != nil {
+			return err
+		}
+	}
+	if _, err := q.LockUserProjects(ctx, uid); err != nil {
+		return err
+	}
+	n, err := q.CountOrphanedProjects(ctx, uid)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return domain.ErrLastTeamlead
+	}
+	return nil
+}
+
+func requireOtherAdministrator(ctx context.Context, q *postgres.Queries, uid pgtype.UUID) error {
+	count, err := q.CountOtherAdmins(ctx, uid)
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return domain.ErrLastAdministrator
+	}
+	return nil
 }
 
 func (r *UserRepository) GetAuthState(ctx context.Context, actor domain.UserID) (domain.AuthState, error) {
@@ -340,18 +362,8 @@ func (r *UserRepository) SetPlatformRole(ctx context.Context, actor, target doma
 		_ = tx.Rollback(rollbackCtx)
 	}()
 	q := r.queries.WithTx(tx)
-	if err = q.LockAdminRegistry(ctx); err != nil {
+	if err := authorizePlatformRoleChange(ctx, q, actorID); err != nil {
 		return domain.User{}, err
-	}
-	actorRole, err := q.LockUser(ctx, actorID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.User{}, service.ErrInvalidToken
-	}
-	if err != nil {
-		return domain.User{}, err
-	}
-	if actorRole != string(domain.PlatformRoleAdmin) {
-		return domain.User{}, service.ErrForbidden
 	}
 	targetRole, err := q.LockUser(ctx, targetID)
 	if err != nil {
@@ -360,13 +372,20 @@ func (r *UserRepository) SetPlatformRole(ctx context.Context, actor, target doma
 	if targetRole == string(role) {
 		return r.getLockedUser(ctx, q, targetID)
 	}
-	if targetRole == string(domain.PlatformRoleAdmin) && role != domain.PlatformRoleAdmin {
-		n, countErr := q.CountOtherAdmins(ctx, targetID)
-		if countErr != nil {
-			return domain.User{}, countErr
-		}
-		if n == 0 {
-			return domain.User{}, domain.ErrLastAdministrator
+	updated, err := updatePlatformRole(ctx, q, targetID, targetRole, role)
+	if err != nil {
+		return domain.User{}, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return domain.User{}, err
+	}
+	return updated, nil
+}
+
+func updatePlatformRole(ctx context.Context, q *postgres.Queries, targetID pgtype.UUID, targetRole string, role domain.PlatformRole) (domain.User, error) {
+	if targetRole == string(domain.PlatformRoleAdmin) {
+		if err := requireOtherAdministrator(ctx, q, targetID); err != nil {
+			return domain.User{}, err
 		}
 	}
 	updated, err := q.UpdatePlatformRole(ctx, postgres.UpdatePlatformRoleParams{ID: targetID, PlatformRole: string(role), UpdatedAt: pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true}})
@@ -379,10 +398,24 @@ func (r *UserRepository) SetPlatformRole(ctx context.Context, actor, target doma
 	}); err != nil {
 		return domain.User{}, err
 	}
-	if err = tx.Commit(ctx); err != nil {
-		return domain.User{}, err
-	}
 	return mapUser(updated), nil
+}
+
+func authorizePlatformRoleChange(ctx context.Context, q *postgres.Queries, actorID pgtype.UUID) error {
+	if err := q.LockAdminRegistry(ctx); err != nil {
+		return err
+	}
+	actorRole, err := q.LockUser(ctx, actorID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return service.ErrInvalidToken
+	}
+	if err != nil {
+		return err
+	}
+	if actorRole != string(domain.PlatformRoleAdmin) {
+		return service.ErrForbidden
+	}
+	return nil
 }
 
 func (r *UserRepository) getLockedUser(ctx context.Context, q *postgres.Queries, id pgtype.UUID) (domain.User, error) {

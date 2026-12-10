@@ -16,13 +16,21 @@ jobs:
         with:
           go-version-file: user-service/go.mod
           cache-dependency-path: '**/go.sum'
-      - name: Run linters
+      - name: Run static analysis
         run: |
           python3 -m venv "$RUNNER_TEMP/prek"
           "$RUNNER_TEMP/prek/bin/python" -m pip install 'prek==0.4.13'
           make lint PREK="$RUNNER_TEMP/prek/bin/prek"
       - name: Run unit tests
         run: make test-unit
+      - name: Upload Go code metrics
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: go-code-metrics
+          path: test-results/code-metrics/go.csv
+          if-no-files-found: warn
+          retention-days: 14
       - name: Upload unit test results
         if: always()
         uses: actions/upload-artifact@v6

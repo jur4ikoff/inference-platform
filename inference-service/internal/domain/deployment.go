@@ -90,9 +90,13 @@ func ValidDNSLabel(value string) bool {
 		return false
 	}
 	for _, c := range value {
-		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+		if !(dnsLabelAlphanumeric(c) || c == '-') {
 			return false
 		}
 	}
 	return true
+}
+
+func dnsLabelAlphanumeric(c rune) bool {
+	return c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
 }

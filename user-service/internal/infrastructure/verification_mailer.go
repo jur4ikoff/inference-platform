@@ -51,17 +51,8 @@ func (m *VerificationMailer) SendVerificationCode(ctx context.Context, address, 
 		return err
 	}
 	defer client.Close()
-	if ok, _ := client.Extension("STARTTLS"); ok {
-		if err := client.StartTLS(&tls.Config{ServerName: m.host, MinVersion: tls.VersionTLS12}); err != nil {
-			return err
-		}
-	} else if m.requireTLS {
-		return errors.New("SMTP relay does not support STARTTLS")
-	}
-	if m.username != "" {
-		if err := client.Auth(smtp.PlainAuth("", m.username, m.password, m.host)); err != nil {
-			return err
-		}
+	if err := m.secureConnection(client); err != nil {
+		return err
 	}
 	if err := client.Mail(m.from); err != nil {
 		return err
@@ -77,4 +68,20 @@ func (m *VerificationMailer) SendVerificationCode(ctx context.Context, address, 
 		return err
 	}
 	return body.Close()
+}
+
+func (m *VerificationMailer) secureConnection(client *smtp.Client) error {
+	if ok, _ := client.Extension("STARTTLS"); ok {
+		if err := client.StartTLS(&tls.Config{ServerName: m.host, MinVersion: tls.VersionTLS12}); err != nil {
+			return err
+		}
+	} else if m.requireTLS {
+		return errors.New("SMTP relay does not support STARTTLS")
+	}
+	if m.username != "" {
+		if err := client.Auth(smtp.PlainAuth("", m.username, m.password, m.host)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

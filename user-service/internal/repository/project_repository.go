@@ -54,11 +54,7 @@ func (r *ProjectRepository) Create(ctx context.Context, actor domain.UserID, nam
 	id, now := pgUUID(), pgTime()
 	row, err := q.InsertProject(ctx, dao.InsertProjectParams{ID: id, Name: name, Description: description, CreatedAt: now})
 	if err != nil {
-		var pgerr *pgconn.PgError
-		if errors.As(err, &pgerr) && pgerr.Code == "23505" && pgerr.ConstraintName == "projects_name_key" {
-			return domain.Project{}, domain.ErrProjectExists
-		}
-		return domain.Project{}, err
+		return domain.Project{}, projectInsertError(err)
 	}
 	n, err := q.InsertTeamlead(ctx, dao.InsertTeamleadParams{ID: pgUUID(), UserID: a, ProjectID: id, CreatedAt: now})
 	if err != nil {
@@ -75,6 +71,14 @@ func (r *ProjectRepository) Create(ctx context.Context, actor domain.UserID, nam
 	}
 	return domain.Project{ID: projectID(row.ID), Name: row.Name, Description: row.Description}, nil
 }
+func projectInsertError(err error) error {
+	var pgerr *pgconn.PgError
+	if errors.As(err, &pgerr) && pgerr.Code == "23505" && pgerr.ConstraintName == "projects_name_key" {
+		return domain.ErrProjectExists
+	}
+	return err
+}
+
 func (r *ProjectRepository) List(ctx context.Context, actor domain.UserID, name string, offset, limit int) ([]domain.Project, error) {
 	a, err := userID(actor)
 	if err != nil {
@@ -128,27 +132,41 @@ func lockedProject(ctx context.Context, q *dao.Queries, actor pgtype.UUID, name,
 	if err = domain.PlatformRole(a.PlatformRole).Validate(); err != nil {
 		return p, err
 	}
-	readable := a.PlatformRole == "admin" || a.PlatformRole == "analyst" || (a.IsMember && (a.AllPermissions || a.CanReadProject))
-	if !readable {
-		return p, domain.ErrProjectNotFound
+	return p, authorizeProjectAction(a, action)
+}
+
+func authorizeProjectAction(a dao.GetProjectAccessRow, action string) error {
+	if a.PlatformRole != "admin" && a.PlatformRole != "analyst" && !memberCan(a, a.CanReadProject) {
+		return domain.ErrProjectNotFound
 	}
-	allowed := false
+	if action == "read" {
+		return nil
+	}
+	if !canChangeProject(a, action) {
+		return service.ErrForbidden
+	}
+	return nil
+}
+
+func memberCan(a dao.GetProjectAccessRow, permission bool) bool {
+	return a.IsMember && (a.AllPermissions || permission)
+}
+
+func canChangeProject(a dao.GetProjectAccessRow, action string) bool {
+	var permission bool
 	switch action {
-	case "read":
-		allowed = true
 	case "update":
-		allowed = a.PlatformRole == "admin" || (a.IsMember && (a.AllPermissions || a.CanUpdateProject))
+		permission = a.CanUpdateProject
 	case "delete":
-		allowed = a.PlatformRole == "admin" || (a.IsMember && (a.AllPermissions || a.CanDeleteProject))
+		permission = a.CanDeleteProject
 	case "members-read":
-		allowed = a.PlatformRole == "admin" || (a.IsMember && (a.AllPermissions || a.CanReadProject))
+		permission = a.CanReadProject
 	case "members-write":
-		allowed = a.PlatformRole == "admin" || (a.IsMember && (a.AllPermissions || a.CanManageMembers))
+		permission = a.CanManageMembers
+	default:
+		return false
 	}
-	if !allowed {
-		return p, service.ErrForbidden
-	}
-	return p, nil
+	return a.PlatformRole == "admin" || memberCan(a, permission)
 }
 func (r *ProjectRepository) Get(ctx context.Context, actor domain.UserID, name string) (domain.Project, error) {
 	a, err := userID(actor)
@@ -274,61 +292,85 @@ func (r *ProjectRepository) ChangeMember(ctx context.Context, actor domain.UserI
 	if errors.Is(targetErr, pgx.ErrNoRows) {
 		return false, domain.ErrUserNotFound
 	}
-	old, err := q.GetMemberRoleKey(ctx, dao.GetMemberRoleKeyParams{ProjectID: p.ID, UserID: u})
+	created, err := changeProjectMember(ctx, q, a, p.ID, u, role, remove)
+	if err != nil {
+		return false, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return created, nil
+}
+
+func changeProjectMember(ctx context.Context, q *dao.Queries, actor, project, user pgtype.UUID, role domain.RoleID, remove bool) (bool, error) {
+	old, err := q.GetMemberRoleKey(ctx, dao.GetMemberRoleKeyParams{ProjectID: project, UserID: user})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}
 	exists := err == nil
-	if remove && !exists {
-		return false, domain.ErrMemberNotFound
-	}
-	newRole := ""
-	if !remove {
-		newRole, err = q.GetRoleSystemKey(ctx, int32(role))
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, domain.ErrRoleNotFound
-		}
-		if err != nil {
-			return false, err
-		}
-	}
-	if exists && old.SystemKey == "teamlead" && (remove || newRole != "teamlead") {
-		n, e := q.CountTeamleads(ctx, p.ID)
-		if e != nil {
-			return false, e
-		}
-		if n <= 1 {
-			return false, domain.ErrLastTeamlead
-		}
+	if err := validateMemberChange(ctx, q, project, role, remove, exists, old.SystemKey); err != nil {
+		return false, err
 	}
 	if remove {
-		_, err = q.DeleteMember(ctx, dao.DeleteMemberParams{ProjectID: p.ID, UserID: u})
+		_, err = q.DeleteMember(ctx, dao.DeleteMemberParams{ProjectID: project, UserID: user})
 	} else {
-		err = q.UpsertMember(ctx, dao.UpsertMemberParams{ID: pgUUID(), UserID: u, ProjectID: p.ID, RoleID: int32(role), CreatedAt: pgTime()})
+		err = q.UpsertMember(ctx, dao.UpsertMemberParams{ID: pgUUID(), UserID: user, ProjectID: project, RoleID: int32(role), CreatedAt: pgTime()})
 	}
 	if err != nil {
 		return false, err
 	}
+	if err := auditMemberChange(ctx, q, actor, project, user, role, remove, exists, old.RoleID); err != nil {
+		return false, err
+	}
+	return !exists && !remove, nil
+}
+
+func validateMemberChange(ctx context.Context, q *dao.Queries, project pgtype.UUID, role domain.RoleID, remove, exists bool, currentRole string) error {
+	if remove && !exists {
+		return domain.ErrMemberNotFound
+	}
+	newRole, err := replacementRole(ctx, q, role, remove)
+	if err != nil {
+		return err
+	}
+	if exists && currentRole == "teamlead" && newRole != "teamlead" {
+		n, err := q.CountTeamleads(ctx, project)
+		if err != nil {
+			return err
+		}
+		if n <= 1 {
+			return domain.ErrLastTeamlead
+		}
+	}
+	return nil
+}
+
+func replacementRole(ctx context.Context, q *dao.Queries, role domain.RoleID, remove bool) (string, error) {
+	if remove {
+		return "", nil
+	}
+	key, err := q.GetRoleSystemKey(ctx, int32(role))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", domain.ErrRoleNotFound
+	}
+	return key, err
+}
+
+func auditMemberChange(ctx context.Context, q *dao.Queries, actor, project, user pgtype.UUID, role domain.RoleID, remove, exists bool, previousRole int32) error {
 	action := "member.assigned"
 	if remove {
 		action = "member.removed"
 	}
 	fields := map[string]any{}
 	if exists {
-		fields["previous_role_id"] = old.RoleID
+		fields["previous_role_id"] = previousRole
 	}
 	if !remove {
 		fields["role_id"] = role
 	}
 	details, err := json.Marshal(fields)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if err = q.AuditProjectChange(ctx, dao.AuditProjectChangeParams{ID: pgUUID(), ActorID: a, Action: action, ObjectID: p.ID, SubjectID: u, Details: details, CreatedAt: pgTime()}); err != nil {
-		return false, err
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return false, err
-	}
-	return !exists && !remove, nil
+	return q.AuditProjectChange(ctx, dao.AuditProjectChangeParams{ID: pgUUID(), ActorID: actor, Action: action, ObjectID: project, SubjectID: user, Details: details, CreatedAt: pgTime()})
 }

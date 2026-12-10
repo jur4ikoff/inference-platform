@@ -157,16 +157,29 @@ func parseArgon2id(encoded string) (argonParams, []byte, []byte, error) {
 	}
 	var memory, iterations uint32
 	var parallelism uint8
-	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &memory, &iterations, &parallelism); err != nil || memory < 8*1024 || memory > 64*1024 || iterations < 1 || iterations > 10 || parallelism < 1 || parallelism > 4 {
+	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &memory, &iterations, &parallelism); err != nil || !safeArgonParams(memory, iterations, parallelism) {
 		return argonParams{}, nil, nil, errInvalidPasswordHash
 	}
-	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
-	if err != nil || len(salt) < 16 || len(salt) > 64 {
+	salt, err := decodeArgonValue(parts[4])
+	if err != nil {
 		return argonParams{}, nil, nil, errInvalidPasswordHash
 	}
-	key, err := base64.RawStdEncoding.DecodeString(parts[5])
-	if err != nil || len(key) < 16 || len(key) > 64 {
+	key, err := decodeArgonValue(parts[5])
+	if err != nil {
 		return argonParams{}, nil, nil, errInvalidPasswordHash
 	}
 	return argonParams{memory: memory, iterations: iterations, parallelism: parallelism}, salt, key, nil
+}
+
+func safeArgonParams(memory, iterations uint32, parallelism uint8) bool {
+	return memory >= 8*1024 && memory <= 64*1024 && iterations >= 1 && iterations <= 10 &&
+		parallelism >= 1 && parallelism <= 4
+}
+
+func decodeArgonValue(encoded string) ([]byte, error) {
+	value, err := base64.RawStdEncoding.DecodeString(encoded)
+	if err != nil || len(value) < 16 || len(value) > 64 {
+		return nil, errInvalidPasswordHash
+	}
+	return value, nil
 }

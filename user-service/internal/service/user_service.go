@@ -108,7 +108,7 @@ func (s *UserService) Register(ctx context.Context, input RegisterInput) (_ Regi
 	firstname, lastname := strings.TrimSpace(input.Firstname), strings.TrimSpace(input.Lastname)
 	login := strings.ToLower(strings.TrimSpace(input.Login))
 	email, err := normalizeEmail(input.Email)
-	if err != nil || firstname == "" || lastname == "" || !validLogin(login) || !validPassword(input.Password) {
+	if err != nil || !validRegistration(firstname, lastname, login, input.Password) {
 		return RegisteredUser{}, ErrInvalidInput
 	}
 
@@ -150,6 +150,10 @@ func (s *UserService) Register(ctx context.Context, input RegisterInput) (_ Regi
 	}, nil
 }
 
+func validRegistration(firstname, lastname, login, password string) bool {
+	return firstname != "" && lastname != "" && validLogin(login) && validPassword(password)
+}
+
 func (s *UserService) Login(ctx context.Context, input LoginInput) (_ AccessToken, resultErr error) {
 	defer func() {
 		if resultErr != nil {
@@ -185,9 +189,17 @@ func (s *UserService) Login(ctx context.Context, input LoginInput) (_ AccessToke
 			return AccessToken{}, ErrInvalidCredentials
 		}
 	}
-	freshHash, err := s.upgradePassword(ctx, user.PasswordHash, input.Password)
+	state, err = s.refreshLoginPassword(ctx, state, user, input.Password, now)
 	if err != nil {
 		return AccessToken{}, err
+	}
+	return s.issueAccessToken(state, user.Login, now)
+}
+
+func (s *UserService) refreshLoginPassword(ctx context.Context, state domain.AuthState, user domain.User, password string, now time.Time) (domain.AuthState, error) {
+	freshHash, err := s.upgradePassword(ctx, user.PasswordHash, password)
+	if err != nil {
+		return domain.AuthState{}, err
 	}
 	if freshHash != "" {
 		if updater, ok := s.users.(interface {
@@ -195,15 +207,15 @@ func (s *UserService) Login(ctx context.Context, input LoginInput) (_ AccessToke
 		}); ok {
 			updatedState, changed, updateErr := updater.UpdatePasswordHashIfCurrent(ctx, user.ID, user.PasswordHash, freshHash, now)
 			if updateErr != nil {
-				return AccessToken{}, updateErr
+				return domain.AuthState{}, updateErr
 			}
 			if !changed {
-				return AccessToken{}, ErrInvalidCredentials
+				return domain.AuthState{}, ErrInvalidCredentials
 			}
 			state = updatedState
 		}
 	}
-	return s.issueAccessToken(state, user.Login, now)
+	return state, nil
 }
 
 func (s *UserService) checkPassword(ctx context.Context, hash, password string, err error) error {
@@ -311,48 +323,12 @@ func (s *UserService) UpdateUser(ctx context.Context, id domain.UserID, input Up
 		return RegisteredUser{}, ErrInvalidInput
 	}
 
-	if input.Firstname != nil {
-		firstname := strings.TrimSpace(*input.Firstname)
-		if firstname == "" {
-			return RegisteredUser{}, ErrInvalidInput
-		}
-		input.Firstname = &firstname
-	}
-	if input.Lastname != nil {
-		lastname := strings.TrimSpace(*input.Lastname)
-		if lastname == "" {
-			return RegisteredUser{}, ErrInvalidInput
-		}
-		input.Lastname = &lastname
+	update, err := s.prepareUserUpdate(ctx, input)
+	if err != nil {
+		return RegisteredUser{}, err
 	}
 
-	var email *string
-	if input.Email != nil {
-		normalized, err := normalizeEmail(*input.Email)
-		if err != nil {
-			return RegisteredUser{}, ErrInvalidInput
-		}
-		email = &normalized
-	}
-
-	var passwordHash *string
-	if input.Password != nil {
-		if !validPassword(*input.Password) {
-			return RegisteredUser{}, ErrInvalidInput
-		}
-		hash, err := s.hasher.Hash(ctx, *input.Password)
-		if err != nil {
-			return RegisteredUser{}, err
-		}
-		passwordHash = &hash
-	}
-
-	user, err := s.users.Update(ctx, id, domain.UserUpdate{
-		Email:        email,
-		PasswordHash: passwordHash,
-		Firstname:    input.Firstname,
-		Lastname:     input.Lastname,
-	}, s.clock.Now().UTC())
+	user, err := s.users.Update(ctx, id, update, s.clock.Now().UTC())
 	if err != nil {
 		return RegisteredUser{}, err
 	}
@@ -362,6 +338,45 @@ func (s *UserService) UpdateUser(ctx context.Context, id domain.UserID, input Up
 		Firstname: user.Firstname, Lastname: user.Lastname,
 		CreatedAt: user.CreatedAt, UpdatedAt: user.UpdatedAt,
 	}, nil
+}
+
+func (s *UserService) prepareUserUpdate(ctx context.Context, input UpdateUserInput) (domain.UserUpdate, error) {
+	if input.Firstname != nil {
+		firstname := strings.TrimSpace(*input.Firstname)
+		if firstname == "" {
+			return domain.UserUpdate{}, ErrInvalidInput
+		}
+		input.Firstname = &firstname
+	}
+	if input.Lastname != nil {
+		lastname := strings.TrimSpace(*input.Lastname)
+		if lastname == "" {
+			return domain.UserUpdate{}, ErrInvalidInput
+		}
+		input.Lastname = &lastname
+	}
+
+	var email *string
+	if input.Email != nil {
+		normalized, err := normalizeEmail(*input.Email)
+		if err != nil {
+			return domain.UserUpdate{}, ErrInvalidInput
+		}
+		email = &normalized
+	}
+
+	var passwordHash *string
+	if input.Password != nil {
+		if !validPassword(*input.Password) {
+			return domain.UserUpdate{}, ErrInvalidInput
+		}
+		hash, err := s.hasher.Hash(ctx, *input.Password)
+		if err != nil {
+			return domain.UserUpdate{}, err
+		}
+		passwordHash = &hash
+	}
+	return domain.UserUpdate{Email: email, PasswordHash: passwordHash, Firstname: input.Firstname, Lastname: input.Lastname}, nil
 }
 
 func (s *UserService) DeleteUser(ctx context.Context, id domain.UserID) (resultErr error) {

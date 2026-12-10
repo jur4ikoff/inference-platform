@@ -53,17 +53,9 @@ func Load() (Config, error) {
 		logLevel = "debug"
 	}
 
-	maxConns, err := strconv.ParseInt(env("DB_MAX_CONNS", "10"), 10, 32)
-	if err != nil || maxConns <= 0 {
-		return Config{}, fmt.Errorf("DB_MAX_CONNS must be a positive integer")
-	}
-	minConns, err := strconv.ParseInt(env("DB_MIN_CONNS", "0"), 10, 32)
-	if err != nil || minConns < 0 || minConns > maxConns {
-		return Config{}, fmt.Errorf("DB_MIN_CONNS must be between 0 and DB_MAX_CONNS")
-	}
-	connectTimeout, err := time.ParseDuration(env("DB_CONNECT_TIMEOUT", "5s"))
-	if err != nil || connectTimeout <= 0 {
-		return Config{}, fmt.Errorf("DB_CONNECT_TIMEOUT must be a positive duration")
+	maxConns, minConns, connectTimeout, err := databaseSettings()
+	if err != nil {
+		return Config{}, err
 	}
 
 	requestTimeout, err := time.ParseDuration(env("REQUEST_TIMEOUT", "90s"))
@@ -74,21 +66,9 @@ func Load() (Config, error) {
 	if err != nil || portHost == 0 {
 		return Config{}, fmt.Errorf("RUNTIME_PORT_HOST must be an integer between 1 and 65535")
 	}
-	var managerConfig DeploymentManagerConfig
-	for _, setting := range []struct {
-		key      string
-		fallback string
-		target   *time.Duration
-	}{
-		{"DEPLOYMENT_MANAGER_SYNC_INTERVAL", "5s", &managerConfig.SyncInterval},
-		{"DEPLOYMENT_MANAGER_OPERATION_TIMEOUT", "5s", &managerConfig.OperationTimeout},
-		{"DEPLOYMENT_MANAGER_RECONNECT_INTERVAL", "1s", &managerConfig.ReconnectInterval},
-	} {
-		duration, err := time.ParseDuration(env(setting.key, setting.fallback))
-		if err != nil || duration <= 0 {
-			return Config{}, fmt.Errorf("%s must be a positive duration", setting.key)
-		}
-		*setting.target = duration
+	managerConfig, err := loadDeploymentManager()
+	if err != nil {
+		return Config{}, err
 	}
 	return Config{
 		Environment: environment, LogLevel: env("LOG_LEVEL", logLevel),
@@ -98,8 +78,8 @@ func Load() (Config, error) {
 		InternalHTTPAddr:       strings.TrimSpace(os.Getenv("INTERNAL_HTTP_ADDR")),
 		RequestTimeout:         requestTimeout,
 		DatabaseURL:            strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		DatabaseMaxConns:       int32(maxConns),
-		DatabaseMinConns:       int32(minConns),
+		DatabaseMaxConns:       maxConns,
+		DatabaseMinConns:       minConns,
 		DatabaseConnectTimeout: connectTimeout,
 		Service: ServiceConfig{
 			InferenceServerImage: env("INFERENCE_SERVER_IMAGE", "ghcr.io/ggml-org/llama.cpp:server"),
@@ -120,4 +100,40 @@ func env(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func loadDeploymentManager() (DeploymentManagerConfig, error) {
+	var managerConfig DeploymentManagerConfig
+	for _, setting := range []struct {
+		key      string
+		fallback string
+		target   *time.Duration
+	}{
+		{"DEPLOYMENT_MANAGER_SYNC_INTERVAL", "5s", &managerConfig.SyncInterval},
+		{"DEPLOYMENT_MANAGER_OPERATION_TIMEOUT", "5s", &managerConfig.OperationTimeout},
+		{"DEPLOYMENT_MANAGER_RECONNECT_INTERVAL", "1s", &managerConfig.ReconnectInterval},
+	} {
+		duration, err := time.ParseDuration(env(setting.key, setting.fallback))
+		if err != nil || duration <= 0 {
+			return DeploymentManagerConfig{}, fmt.Errorf("%s must be a positive duration", setting.key)
+		}
+		*setting.target = duration
+	}
+	return managerConfig, nil
+}
+
+func databaseSettings() (int32, int32, time.Duration, error) {
+	maxConns, err := strconv.ParseInt(env("DB_MAX_CONNS", "10"), 10, 32)
+	if err != nil || maxConns <= 0 {
+		return 0, 0, 0, fmt.Errorf("DB_MAX_CONNS must be a positive integer")
+	}
+	minConns, err := strconv.ParseInt(env("DB_MIN_CONNS", "0"), 10, 32)
+	if err != nil || minConns < 0 || minConns > maxConns {
+		return 0, 0, 0, fmt.Errorf("DB_MIN_CONNS must be between 0 and DB_MAX_CONNS")
+	}
+	connectTimeout, err := time.ParseDuration(env("DB_CONNECT_TIMEOUT", "5s"))
+	if err != nil || connectTimeout <= 0 {
+		return 0, 0, 0, fmt.Errorf("DB_CONNECT_TIMEOUT must be a positive duration")
+	}
+	return int32(maxConns), int32(minConns), connectTimeout, nil
 }

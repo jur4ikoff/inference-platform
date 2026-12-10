@@ -15,7 +15,7 @@ func (t RetryHTTPReads) RoundTrip(request *http.Request) (*http.Response, error)
 	if next == nil {
 		next = http.DefaultTransport
 	}
-	if request.Method != http.MethodGet && request.Method != http.MethodHead {
+	if !safeReadMethod(request.Method) {
 		return next.RoundTrip(request)
 	}
 	for attempt := 0; attempt < 2; attempt++ {
@@ -25,29 +25,48 @@ func (t RetryHTTPReads) RoundTrip(request *http.Request) (*http.Response, error)
 			cancel()
 			return nil, io.ErrUnexpectedEOF
 		}
-		retryable := err != nil || response.StatusCode == http.StatusBadGateway || response.StatusCode == http.StatusServiceUnavailable || response.StatusCode == http.StatusGatewayTimeout
-		if !retryable || attempt == 1 || request.Context().Err() != nil {
-			if response != nil && response.Body != nil {
-				response.Body = &cancelBody{ReadCloser: response.Body, cancel: cancel}
-			} else {
-				cancel()
-			}
-			return response, err
+		if attempt == 1 || request.Context().Err() != nil || !shouldRetryHTTP(response, err) {
+			return withResponseTimeout(response, cancel), err
 		}
-		if response != nil && response.Body != nil {
-			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
-			_ = response.Body.Close()
-		}
+		drainRetryResponse(response)
 		cancel()
-		timer := time.NewTimer(100 * time.Millisecond)
-		select {
-		case <-request.Context().Done():
-			timer.Stop()
-			return nil, request.Context().Err()
-		case <-timer.C:
+		if err := waitHTTPRetry(request.Context()); err != nil {
+			return nil, err
 		}
 	}
 	return nil, io.ErrUnexpectedEOF
+}
+
+func shouldRetryHTTP(response *http.Response, err error) bool {
+	return err != nil || response.StatusCode == http.StatusBadGateway ||
+		response.StatusCode == http.StatusServiceUnavailable || response.StatusCode == http.StatusGatewayTimeout
+}
+
+func withResponseTimeout(response *http.Response, cancel context.CancelFunc) *http.Response {
+	if response != nil && response.Body != nil {
+		response.Body = &cancelBody{ReadCloser: response.Body, cancel: cancel}
+	} else {
+		cancel()
+	}
+	return response
+}
+
+func drainRetryResponse(response *http.Response) {
+	if response != nil && response.Body != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		_ = response.Body.Close()
+	}
+}
+
+func waitHTTPRetry(ctx context.Context) error {
+	timer := time.NewTimer(100 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 type cancelBody struct {
@@ -56,3 +75,7 @@ type cancelBody struct {
 }
 
 func (b *cancelBody) Close() error { err := b.ReadCloser.Close(); b.cancel(); return err }
+
+func safeReadMethod(method string) bool {
+	return method == http.MethodGet || method == http.MethodHead
+}

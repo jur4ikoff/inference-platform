@@ -123,27 +123,11 @@ func (s *DeploymentService) StartDeployment(ctx context.Context, command StartDe
 	}
 	savedDeployment, err := s.repo.CreateDeployment(ctx, deployment)
 	if err != nil {
-		persistErr := fmt.Errorf("save deployment: %w", err)
-		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancelCleanup()
-		if cleanupErr := s.runtime.RemoveContainer(cleanupCtx, containerID); cleanupErr != nil && !errdefs.IsNotFound(cleanupErr) {
-			return domain.Deployment{}, errors.Join(persistErr, fmt.Errorf("remove unsaved deployment container %s: %w", containerID, cleanupErr))
-		}
-		return domain.Deployment{}, persistErr
+		return domain.Deployment{}, s.cleanupUnsavedDeployment(ctx, containerID, err)
 	}
 	log.Ctx(ctx).Info().Str("deployment_id", savedDeployment.ID.String()).Str("container_id", savedDeployment.ContainerID).Msg("deployment created")
 	if err := s.runtime.StartContainer(ctx, savedDeployment.ContainerID); err != nil {
-		startErr := fmt.Errorf("start deployment container: %w", err)
-		statusCtx, cancelStatus := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancelStatus()
-		previous := domain.DeploymentState{
-			ID: savedDeployment.ID, ContainerID: savedDeployment.ContainerID, Status: savedDeployment.Status,
-			Project: savedDeployment.Project, DeploymentName: savedDeployment.DeploymentName, Name: savedDeployment.Name,
-		}
-		if _, statusErr := s.repo.UpdateDeploymentStatus(statusCtx, previous, domain.StatusFailed); statusErr != nil {
-			return domain.Deployment{}, errors.Join(startErr, fmt.Errorf("mark deployment failed: %w", statusErr))
-		}
-		return domain.Deployment{}, startErr
+		return domain.Deployment{}, s.recordFailedStart(ctx, savedDeployment, err)
 	}
 
 	return savedDeployment, nil
@@ -210,4 +194,28 @@ func generateContainerName(deploymentName string) string {
 		suffix[i] = letters[rand.IntN(len(letters))]
 	}
 	return deploymentName + "-" + string(suffix[:])
+}
+
+func (s *DeploymentService) recordFailedStart(ctx context.Context, savedDeployment domain.Deployment, err error) error {
+	startErr := fmt.Errorf("start deployment container: %w", err)
+	statusCtx, cancelStatus := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelStatus()
+	previous := domain.DeploymentState{
+		ID: savedDeployment.ID, ContainerID: savedDeployment.ContainerID, Status: savedDeployment.Status,
+		Project: savedDeployment.Project, DeploymentName: savedDeployment.DeploymentName, Name: savedDeployment.Name,
+	}
+	if _, statusErr := s.repo.UpdateDeploymentStatus(statusCtx, previous, domain.StatusFailed); statusErr != nil {
+		return errors.Join(startErr, fmt.Errorf("mark deployment failed: %w", statusErr))
+	}
+	return startErr
+}
+
+func (s *DeploymentService) cleanupUnsavedDeployment(ctx context.Context, containerID string, err error) error {
+	persistErr := fmt.Errorf("save deployment: %w", err)
+	cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancelCleanup()
+	if cleanupErr := s.runtime.RemoveContainer(cleanupCtx, containerID); cleanupErr != nil && !errdefs.IsNotFound(cleanupErr) {
+		return errors.Join(persistErr, fmt.Errorf("remove unsaved deployment container %s: %w", containerID, cleanupErr))
+	}
+	return persistErr
 }

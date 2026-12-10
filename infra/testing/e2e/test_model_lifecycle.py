@@ -4,10 +4,12 @@ from http import HTTPStatus
 import http.client
 import json
 import os
+import secrets
 import signal
 import subprocess
 import time
 import unittest
+from urllib.request import Request, urlopen
 
 from prepare_test_database import ADMIN_LOGIN, RESULTS
 
@@ -17,6 +19,8 @@ MODEL_NAME = "stories260k"
 
 
 class ModelLifecycleTest(unittest.TestCase):
+    trace_requests = None
+
     def setUp(self):
         self.token = None
 
@@ -26,6 +30,9 @@ class ModelLifecycleTest(unittest.TestCase):
             headers["Authorization"] = f"Bearer {self.token}"
         if idempotency_key:
             headers["Idempotency-Key"] = idempotency_key
+        if self.trace_requests is not None:
+            trace_id = secrets.token_hex(16)
+            headers["traceparent"] = f"00-{trace_id}-{secrets.token_hex(8)}-01"
         connection = http.client.HTTPConnection("nginx", timeout=20)
         try:
             connection.request(method, path, json.dumps(body) if body is not None else None, headers)
@@ -33,6 +40,10 @@ class ModelLifecycleTest(unittest.TestCase):
             content = response.read().decode()
         finally:
             connection.close()
+        if self.trace_requests is not None and 200 <= response.status < 300:
+            self.trace_requests.setdefault((method, path), {
+                "trace_id": trace_id, "method": method, "path": path, "status": response.status,
+            })
         print(f"{method} {path} -> {response.status}", flush=True)
         self.assertIn(response.status, expected, f"{method} {path}: {content}")
         if response.status >= 400 or not content:
@@ -149,12 +160,49 @@ def capture_http():
                 raise subprocess.CalledProcessError(status, command)
 
 
-def run_e2e(*, capture=False):
+def export_traces(requests):
+    directory = RESULTS / "traces"
+    directory.mkdir(exist_ok=True)
+    pending = {request["trace_id"]: request for request in requests}
+    exported = []
+    deadline = time.monotonic() + 20
+    while pending and time.monotonic() < deadline:
+        for trace_id, request in list(pending.items()):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            query = Request(f"http://tempo:3200/api/traces/{trace_id}", headers={"Accept": "application/json"})
+            try:
+                with urlopen(query, timeout=min(2, remaining)) as response:
+                    trace = json.load(response)
+            except (OSError, ValueError):
+                continue
+            if not (trace.get("batches") or trace.get("resourceSpans")):
+                continue
+            filename = f"{trace_id}.json"
+            (directory / filename).write_text(json.dumps(trace, indent=2) + "\n")
+            exported.append(request | {"file": filename})
+            del pending[trace_id]
+        if pending and (remaining := deadline - time.monotonic()) > 0:
+            time.sleep(min(1, remaining))
+    (directory / "manifest.json").write_text(json.dumps({
+        "exported": exported, "missing": list(pending.values()),
+    }, indent=2) + "\n")
+    print(f"Tempo exported {len(exported)}/{len(requests)} E2E traces.", flush=True)
+    return bool(exported) and not pending
+
+
+def run_e2e(*, capture=False, collect_traces=False):
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(ModelLifecycleTest)
+    trace_requests = {}
+    if collect_traces:
+        for test in suite:
+            test.trace_requests = trace_requests
     packet_capture = capture_http() if capture else nullcontext()
     with packet_capture, (RESULTS / "e2e.log").open("w") as log, redirect_stdout(log):
         result = unittest.TextTestRunner(stream=log, verbosity=2).run(suite)
-    return 0 if result.wasSuccessful() else 1
+        traces_ok = not collect_traces or export_traces(trace_requests.values())
+    return 0 if result.wasSuccessful() and traces_ok else 1
 
 
 if __name__ == "__main__":

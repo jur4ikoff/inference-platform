@@ -30,13 +30,9 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("REQUEST_TIMEOUT must be a positive duration")
 	}
 
-	maxConn, err := int32Env("DB_MAX_CONNS", 10)
-	if err != nil || maxConn <= 0 {
-		return Config{}, fmt.Errorf("DB_MAX_CONNS must be a positive integer")
-	}
-	minConn, err := int32Env("DB_MIN_CONNS", 0)
-	if err != nil || minConn < 0 || minConn > maxConn {
-		return Config{}, fmt.Errorf("DB_MIN_CONNS must be between 0 and DB_MAX_CONNS")
+	maxConn, minConn, err := databaseConnections()
+	if err != nil {
+		return Config{}, err
 	}
 
 	databaseURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
@@ -80,4 +76,16 @@ func int32Env(key string, fallback int32) (int32, error) {
 	value := envOrDefault(key, strconv.Itoa(int(fallback)))
 	parsed, err := strconv.ParseInt(value, 10, 32)
 	return int32(parsed), err
+}
+
+func databaseConnections() (int32, int32, error) {
+	maxConn, err := int32Env("DB_MAX_CONNS", 10)
+	if err != nil || maxConn <= 0 {
+		return 0, 0, fmt.Errorf("DB_MAX_CONNS must be a positive integer")
+	}
+	minConn, err := int32Env("DB_MIN_CONNS", 0)
+	if err != nil || minConn < 0 || minConn > maxConn {
+		return 0, 0, fmt.Errorf("DB_MIN_CONNS must be between 0 and DB_MAX_CONNS")
+	}
+	return maxConn, minConn, nil
 }

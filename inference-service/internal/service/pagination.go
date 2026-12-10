@@ -44,31 +44,15 @@ func (s *DeploymentService) ListAllDeployments(ctx context.Context, input ListDe
 }
 
 func (s *DeploymentService) listDeployments(ctx context.Context, input ListDeploymentsInput, all bool) (DeploymentsPage, error) {
-	if input.Limit == 0 {
-		input.Limit = 20
-	}
-	if input.Limit < 1 || input.Limit > 100 {
-		return DeploymentsPage{}, fmt.Errorf("%w: limit must be between 1 and 100", domain.ErrInvalidPagination)
-	}
-	if input.NextPageToken != "" {
-		offset, err := strconv.Atoi(input.NextPageToken)
-		if err != nil || offset < 0 {
-			return DeploymentsPage{}, fmt.Errorf("%w: next_page_token must be a non-negative 32-bit integer", domain.ErrInvalidPagination)
-		}
-		input.Offset = offset
-	}
-	if input.Offset < 0 {
-		return DeploymentsPage{}, fmt.Errorf("%w: offset must be non-negative", domain.ErrInvalidPagination)
-	}
-	if input.Offset > math.MaxInt32-input.Limit {
-		return DeploymentsPage{}, fmt.Errorf("%w: offset is too large", domain.ErrInvalidPagination)
+	input, err := normalizeDeploymentPage(input)
+	if err != nil {
+		return DeploymentsPage{}, err
 	}
 	if s.repo == nil {
 		return DeploymentsPage{}, domain.ErrDatabaseUnavailable
 	}
 	// Fetch an extra row to distinguish the last page without a separate count.
 	var deployments []domain.Deployment
-	var err error
 	if all {
 		deployments, err = s.repo.ListAllDeployments(ctx, input.Offset, input.Limit+1)
 	} else {
@@ -83,4 +67,27 @@ func (s *DeploymentService) listDeployments(ctx context.Context, input ListDeplo
 		page.NextPageToken = strconv.Itoa(input.Offset + input.Limit)
 	}
 	return page, nil
+}
+
+func normalizeDeploymentPage(input ListDeploymentsInput) (ListDeploymentsInput, error) {
+	if input.Limit == 0 {
+		input.Limit = 20
+	}
+	if input.Limit < 1 || input.Limit > 100 {
+		return ListDeploymentsInput{}, fmt.Errorf("%w: limit must be between 1 and 100", domain.ErrInvalidPagination)
+	}
+	if input.NextPageToken != "" {
+		offset, err := strconv.Atoi(input.NextPageToken)
+		if err != nil || offset < 0 {
+			return ListDeploymentsInput{}, fmt.Errorf("%w: next_page_token must be a non-negative 32-bit integer", domain.ErrInvalidPagination)
+		}
+		input.Offset = offset
+	}
+	if input.Offset < 0 {
+		return ListDeploymentsInput{}, fmt.Errorf("%w: offset must be non-negative", domain.ErrInvalidPagination)
+	}
+	if input.Offset > math.MaxInt32-input.Limit {
+		return ListDeploymentsInput{}, fmt.Errorf("%w: offset is too large", domain.ErrInvalidPagination)
+	}
+	return input, nil
 }

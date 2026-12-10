@@ -181,16 +181,8 @@ type deleteDeploymentOutput struct {
 }
 
 func (h *Handler) createDeployment(ctx context.Context, input *createDeploymentInput) (*createDeploymentOutput, error) {
-	if input.IdempotencyKey == "" {
-		return nil, huma.Error400BadRequest("Idempotency-Key is required")
-	}
-	if len(input.IdempotencyKey) > 128 || strings.TrimSpace(input.IdempotencyKey) != input.IdempotencyKey {
-		return nil, huma.Error400BadRequest("invalid Idempotency-Key")
-	}
-	for _, r := range input.IdempotencyKey {
-		if r < 33 || r > 126 {
-			return nil, huma.Error400BadRequest("invalid Idempotency-Key")
-		}
+	if err := validateIdempotencyKey(input.IdempotencyKey); err != nil {
+		return nil, err
 	}
 	principal, ok := principalFromContext(ctx)
 	if !ok || principal.Subject == "" {
@@ -212,22 +204,8 @@ func (h *Handler) createDeployment(ctx context.Context, input *createDeploymentI
 		data, err := json.Marshal(output)
 		return data, http.StatusInternalServerError, err
 	})
-	if errors.Is(err, idempotency.ErrConflict) {
-		return nil, huma.Error409Conflict("Idempotency-Key was used for a different request")
-	}
-	if errors.Is(err, idempotency.ErrPending) {
-		return nil, huma.Error503ServiceUnavailable("previous deployment creation has an uncertain outcome")
-	}
-	var failed idempotency.PreviousFailure
-	if errors.As(err, &failed) {
-		return nil, huma.NewError(failed.Status, "previous deployment creation failed")
-	}
 	if err != nil {
-		var statusErr huma.StatusError
-		if errors.As(err, &statusErr) {
-			return nil, err
-		}
-		return nil, huma.Error503ServiceUnavailable("idempotency storage unavailable")
+		return nil, mapIdempotencyError(err)
 	}
 	var output createDeploymentOutput
 	if err := json.Unmarshal(body, &output); err != nil {
@@ -299,4 +277,37 @@ func mapServiceError(err error) error {
 	default:
 		return huma.Error500InternalServerError("internal server error")
 	}
+}
+
+func validateIdempotencyKey(key string) error {
+	if key == "" {
+		return huma.Error400BadRequest("Idempotency-Key is required")
+	}
+	if len(key) > 128 || strings.TrimSpace(key) != key {
+		return huma.Error400BadRequest("invalid Idempotency-Key")
+	}
+	for _, r := range key {
+		if r < 33 || r > 126 {
+			return huma.Error400BadRequest("invalid Idempotency-Key")
+		}
+	}
+	return nil
+}
+
+func mapIdempotencyError(err error) error {
+	if errors.Is(err, idempotency.ErrConflict) {
+		return huma.Error409Conflict("Idempotency-Key was used for a different request")
+	}
+	if errors.Is(err, idempotency.ErrPending) {
+		return huma.Error503ServiceUnavailable("previous deployment creation has an uncertain outcome")
+	}
+	var failed idempotency.PreviousFailure
+	if errors.As(err, &failed) {
+		return huma.NewError(failed.Status, "previous deployment creation failed")
+	}
+	var statusErr huma.StatusError
+	if errors.As(err, &statusErr) {
+		return err
+	}
+	return huma.Error503ServiceUnavailable("idempotency storage unavailable")
 }

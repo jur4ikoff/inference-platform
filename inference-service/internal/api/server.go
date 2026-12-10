@@ -51,11 +51,16 @@ func NewServer(inference *service.DeploymentService, config config.Config, appMe
 				err = status.FromContextError(ctx.Err()).Err()
 				response = nil
 			}
-			if err != nil && !strings.HasPrefix(info.FullMethod, "/grpc.health.v1.Health/") {
-				log.Ctx(ctx).Error().Err(err).Str("method", info.FullMethod).Msg("gRPC request failed")
-			}
-			if appMetrics != nil && !strings.HasPrefix(info.FullMethod, "/grpc.health.v1.Health/") {
-				appMetrics.ObserveGRPC(info.FullMethod, status.Code(err).String(), time.Since(started))
+			if !strings.HasPrefix(info.FullMethod, "/grpc.health.v1.Health/") {
+				code, duration := status.Code(err).String(), time.Since(started)
+				if err != nil {
+					log.Ctx(ctx).Error().Err(err).Str("method", info.FullMethod).Msg("gRPC request failed")
+				}
+				log.Ctx(ctx).Debug().Str("method", info.FullMethod).Str("code", code).
+					Dur("duration_ms", duration).Msg("gRPC handler finished")
+				if appMetrics != nil {
+					appMetrics.ObserveGRPC(info.FullMethod, code, duration)
+				}
 			}
 			return response, err
 		}),

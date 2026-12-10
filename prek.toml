@@ -15,6 +15,14 @@ hooks = [
 repo = "local"
 
 [[repos.hooks]]
+id = "go-code-metrics"
+name = "Go complexity (cyclomatic and Halstead)"
+entry = "go run ./scripts/code_metrics.go -max-cyclomatic 10"
+language = "system"
+types = ["go"]
+pass_filenames = false
+
+[[repos.hooks]]
 id = "gofmt"
 name = "gofmt"
 entry = "gofmt -w"

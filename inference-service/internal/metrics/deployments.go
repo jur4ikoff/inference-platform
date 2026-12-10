@@ -43,24 +43,7 @@ func (c *DeploymentsCollector) Describe(ch chan<- *prometheus.Desc) {
 func (c *DeploymentsCollector) Collect(ch chan<- prometheus.Metric) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	rows, err := c.pool.Query(ctx, `SELECT id::text, deployment_name, model_id::text, container_id, name, username, project, status FROM deployments WHERE status NOT IN ('STOPPED', 'FAILED')`)
-	if err != nil {
-		ch <- prometheus.MustNewConstMetric(c.success, prometheus.GaugeValue, 0)
-		return
-	}
-	type deployment struct{ id, name, model, container, containerName, username, project, status string }
-	var deployments []deployment
-	for rows.Next() {
-		var d deployment
-		if err := rows.Scan(&d.id, &d.name, &d.model, &d.container, &d.containerName, &d.username, &d.project, &d.status); err != nil {
-			rows.Close()
-			ch <- prometheus.MustNewConstMetric(c.success, prometheus.GaugeValue, 0)
-			return
-		}
-		deployments = append(deployments, d)
-	}
-	err = rows.Err()
-	rows.Close()
+	deployments, err := c.loadDeployments(ctx)
 	if err != nil {
 		ch <- prometheus.MustNewConstMetric(c.success, prometheus.GaugeValue, 0)
 		return
@@ -70,9 +53,6 @@ func (c *DeploymentsCollector) Collect(ch chan<- prometheus.Metric) {
 	var samples []prometheus.Metric
 	for _, d := range deployments {
 		key := group{d.username, d.project}
-		if _, ok := counts[key]; !ok {
-			counts[key] = 0
-		}
 		info, err := c.runtime.GetContainer(ctx, d.container)
 		if err != nil && !errdefs.IsNotFound(err) {
 			ch <- prometheus.MustNewConstMetric(c.success, prometheus.GaugeValue, 0)
@@ -81,8 +61,8 @@ func (c *DeploymentsCollector) Collect(ch chan<- prometheus.Metric) {
 		running := 0.0
 		if err == nil && info.Container.State != nil && info.Container.State.Running {
 			running = 1
-			counts[key]++
 		}
+		counts[key] += running
 		labels := []string{d.id, d.name, d.model, d.container, d.containerName, d.username, d.project}
 		samples = append(samples, prometheus.MustNewConstMetric(c.running, prometheus.GaugeValue, running, labels...), prometheus.MustNewConstMetric(c.info, prometheus.GaugeValue, 1, append(labels, d.status)...))
 	}
@@ -93,4 +73,23 @@ func (c *DeploymentsCollector) Collect(ch chan<- prometheus.Metric) {
 		ch <- sample
 	}
 	ch <- prometheus.MustNewConstMetric(c.success, prometheus.GaugeValue, 1)
+}
+
+type deployment struct{ id, name, model, container, containerName, username, project, status string }
+
+func (c *DeploymentsCollector) loadDeployments(ctx context.Context) ([]deployment, error) {
+	rows, err := c.pool.Query(ctx, `SELECT id::text, deployment_name, model_id::text, container_id, name, username, project, status FROM deployments WHERE status NOT IN ('STOPPED', 'FAILED')`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var deployments []deployment
+	for rows.Next() {
+		var d deployment
+		if err := rows.Scan(&d.id, &d.name, &d.model, &d.container, &d.containerName, &d.username, &d.project, &d.status); err != nil {
+			return nil, err
+		}
+		deployments = append(deployments, d)
+	}
+	return deployments, rows.Err()
 }

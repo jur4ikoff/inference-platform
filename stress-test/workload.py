@@ -302,14 +302,18 @@ class Schedule:
     def ramp(self):
         self.result["warmup_end"] = time.time()
         interval = self.config["ramp_interval"]
+        compare_levels = self.config.get("compare_ramp_levels", False)
         last_stable = first_breach = None
         for users in self.config["steps"]:
-            plateau = self.phase(f"ramp-{users}", users, "evaluation", interval, change=True)
+            if compare_levels:
+                self.move(f"ramp-to-{users}", users)
+            plateau = self.phase(f"ramp-{users}", users, "evaluation", interval, change=not compare_levels)
             if plateau["status"] == "stable":
                 last_stable = plateau
             elif plateau["status"] == "degraded":
-                first_breach = plateau
-                break
+                first_breach = first_breach or plateau
+                if not compare_levels:
+                    break
         self.result["capacity"] = {
             "last_stable": last_stable, "first_breach": first_breach, "tested_through": users,
             "status": "observed_breach" if first_breach else "tested_bound" if last_stable else "insufficient_observation",

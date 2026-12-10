@@ -107,32 +107,13 @@ func Verify(raw string, keys JWKSet, issuer, audience string, now time.Time, lee
 	if leeway < 0 || leeway > 5*time.Minute || len(raw) > 4096 {
 		return Claims{}, errors.New("invalid token")
 	}
-	parts := strings.Split(raw, ".")
-	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
-		return Claims{}, errors.New("invalid token")
+	parts, keyID, err := tokenHeader(raw)
+	if err != nil {
+		return Claims{}, err
 	}
-	var header struct {
-		Algorithm string `json:"alg"`
-		Type      string `json:"typ"`
-		KeyID     string `json:"kid"`
-	}
-	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil || json.Unmarshal(headerBytes, &header) != nil || header.Algorithm != "RS256" || header.Type != "at+jwt" || header.KeyID == "" {
-		return Claims{}, errors.New("invalid token")
-	}
-	var public *rsa.PublicKey
-	for _, key := range keys.Keys {
-		if key.Kid != header.KeyID || key.Kty != "RSA" || key.Use != "sig" || key.Alg != "RS256" {
-			continue
-		}
-		public, err = publicKey(key)
-		if err != nil {
-			return Claims{}, errors.New("invalid token")
-		}
-		break
-	}
-	if public == nil {
-		return Claims{}, errors.New("invalid token")
+	public, err := signingKey(keys, keyID)
+	if err != nil {
+		return Claims{}, err
 	}
 	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
@@ -142,7 +123,11 @@ func Verify(raw string, keys JWKSet, issuer, audience string, now time.Time, lee
 	if rsa.VerifyPKCS1v15(public, crypto.SHA256, digest[:], signature) != nil {
 		return Claims{}, errors.New("invalid token")
 	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	return decodeClaims(parts[1], issuer, audience, now, leeway)
+}
+
+func decodeClaims(encoded, issuer, audience string, now time.Time, leeway time.Duration) (Claims, error) {
+	payload, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil {
 		return Claims{}, errors.New("invalid token")
 	}
@@ -151,6 +136,42 @@ func Verify(raw string, keys JWKSet, issuer, audience string, now time.Time, lee
 		return Claims{}, errors.New("invalid token")
 	}
 	return claims, nil
+}
+
+func tokenHeader(raw string) ([]string, string, error) {
+	parts := strings.Split(raw, ".")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+		return nil, "", errors.New("invalid token")
+	}
+	var header struct {
+		Algorithm string `json:"alg"`
+		Type      string `json:"typ"`
+		KeyID     string `json:"kid"`
+	}
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil || json.Unmarshal(headerBytes, &header) != nil || header.Algorithm != "RS256" || header.Type != "at+jwt" || header.KeyID == "" {
+		return nil, "", errors.New("invalid token")
+	}
+	return parts, header.KeyID, nil
+}
+
+func signingKey(keys JWKSet, keyID string) (*rsa.PublicKey, error) {
+	var public *rsa.PublicKey
+	var err error
+	for _, key := range keys.Keys {
+		if key.Kid != keyID || key.Kty != "RSA" || key.Use != "sig" || key.Alg != "RS256" {
+			continue
+		}
+		public, err = publicKey(key)
+		if err != nil {
+			return nil, errors.New("invalid token")
+		}
+		break
+	}
+	if public == nil {
+		return nil, errors.New("invalid token")
+	}
+	return public, nil
 }
 
 func publicKey(key JWK) (*rsa.PublicKey, error) {
@@ -177,6 +198,10 @@ func validClaims(c Claims, issuer, audience string, now time.Time, leeway time.D
 	if _, err := uuid.Parse(c.Subject); err != nil || strings.TrimSpace(c.Username) == "" || c.Issuer != issuer || c.Audience != audience || c.Version != ClaimsVersion || c.AuthVersion < 0 || c.PlatformRole == "" || c.ID == "" {
 		return false
 	}
+	return validClaimTimes(c, now, leeway) && validProjectGrant(c.Project)
+}
+
+func validClaimTimes(c Claims, now time.Time, leeway time.Duration) bool {
 	if c.IssuedAt <= 0 || c.ExpiresAt <= c.IssuedAt || c.ExpiresAt-c.IssuedAt > int64((30*time.Minute).Seconds()) || c.AuthTime <= 0 || c.AuthTime > c.IssuedAt {
 		return false
 	}
@@ -185,8 +210,10 @@ func validClaims(c Claims, issuer, audience string, now time.Time, leeway time.D
 	if c.IssuedAt > n+l || c.ExpiresAt <= n-l {
 		return false
 	}
-	if c.Project != nil && (c.Project.Name == "" || c.Project.Role == "") {
-		return false
-	}
 	return true
+}
+
+func validProjectGrant(project *ProjectGrant) bool {
+	return project == nil || (project.Name != "" && project.Role != "")
+
 }

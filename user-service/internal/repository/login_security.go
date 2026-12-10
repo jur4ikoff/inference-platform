@@ -99,19 +99,9 @@ func (r *UserRepository) UseEmailChallenge(ctx context.Context, challenge servic
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Serialize verification, password changes and challenge replacement on the user row.
-	account, err := scanLoginAccount(tx.QueryRow(ctx, `SELECT `+loginAccountColumns+`
-        FROM users u JOIN login_challenges c ON c.user_id = u.id
-        WHERE c.id_digest = $1 AND c.purpose = $2 FOR UPDATE OF u`, challenge.IDDigest[:], challenge.Purpose))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return service.LoginAccount{}, service.ErrInvalidCode
-	}
+	account, err := lockChallengeAccount(ctx, tx, challenge, now)
 	if err != nil {
 		return service.LoginAccount{}, err
-	}
-	if challenge.Purpose == "enroll" && (account.UserID != challenge.UserID || account.AuthVersion != challenge.AuthVersion || account.MFAEmail != "") ||
-		challenge.Purpose == "login" && (account.MFAEmail == "" || account.LockedUntil.After(now)) {
-		return service.LoginAccount{}, service.ErrInvalidCode
 	}
 
 	var digest []byte
@@ -125,13 +115,7 @@ func (r *UserRepository) UseEmailChallenge(ctx context.Context, challenge servic
 		return service.LoginAccount{}, err
 	}
 	if subtle.ConstantTimeCompare(digest, challenge.CodeDigest[:]) != 1 {
-		if _, err := tx.Exec(ctx, `UPDATE login_challenges SET attempts = attempts + 1 WHERE id_digest = $1`, challenge.IDDigest[:]); err != nil {
-			return service.LoginAccount{}, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return service.LoginAccount{}, err
-		}
-		return service.LoginAccount{}, service.ErrInvalidCode
+		return service.LoginAccount{}, rejectChallengeCode(ctx, tx, challenge)
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM login_challenges WHERE id_digest = $1`, challenge.IDDigest[:]); err != nil {
 		return service.LoginAccount{}, err
@@ -146,4 +130,32 @@ func (r *UserRepository) UseEmailChallenge(ctx context.Context, challenge servic
 		return service.LoginAccount{}, err
 	}
 	return account, nil
+}
+
+func lockChallengeAccount(ctx context.Context, tx pgx.Tx, challenge service.EmailChallenge, now time.Time) (service.LoginAccount, error) {
+	// Serialize verification, password changes and challenge replacement on the user row.
+	account, err := scanLoginAccount(tx.QueryRow(ctx, `SELECT `+loginAccountColumns+`
+        FROM users u JOIN login_challenges c ON c.user_id = u.id
+        WHERE c.id_digest = $1 AND c.purpose = $2 FOR UPDATE OF u`, challenge.IDDigest[:], challenge.Purpose))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return service.LoginAccount{}, service.ErrInvalidCode
+	}
+	if err != nil {
+		return service.LoginAccount{}, err
+	}
+	if challenge.Purpose == "enroll" && (account.UserID != challenge.UserID || account.AuthVersion != challenge.AuthVersion || account.MFAEmail != "") ||
+		challenge.Purpose == "login" && (account.MFAEmail == "" || account.LockedUntil.After(now)) {
+		return service.LoginAccount{}, service.ErrInvalidCode
+	}
+	return account, nil
+}
+
+func rejectChallengeCode(ctx context.Context, tx pgx.Tx, challenge service.EmailChallenge) error {
+	if _, err := tx.Exec(ctx, `UPDATE login_challenges SET attempts = attempts + 1 WHERE id_digest = $1`, challenge.IDDigest[:]); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	return service.ErrInvalidCode
 }

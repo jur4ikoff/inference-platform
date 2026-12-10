@@ -2,6 +2,7 @@
 services:
   user-service:
     environment:
+      OTEL_ENABLED: "1"
       APP_ENV: local
       LOGIN_LOCK_DURATION: 5s
       MFA_SMTP_ADDR: mailpit:1025
@@ -15,7 +16,12 @@ services:
 
   inference-service:
     environment:
+      OTEL_ENABLED: "1"
       INFERENCE_SERVER_IMAGE: ${TEST_MODEL_IMAGE:?set TEST_MODEL_IMAGE}
+
+  model-service:
+    environment:
+      OTEL_ENABLED: "1"
 
   nginx:
     ports: !reset []

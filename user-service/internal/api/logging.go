@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jur4ikoff/utils/logging"
 	"github.com/jur4ikoff/utils/telemetry"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -19,6 +20,8 @@ func LogRequests(logger zerolog.Logger, next http.Handler) http.Handler {
 			return
 		}
 		start := time.Now()
+		group := endpointGroup(r.URL.Path)
+		defer logging.DebugHTTPRequest(r, group)()
 		response := &loggedResponse{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(response, r)
 
@@ -29,7 +32,7 @@ func LogRequests(logger zerolog.Logger, next http.Handler) http.Handler {
 			level = zerolog.WarnLevel
 		}
 		log.Ctx(r.Context()).WithLevel(level).Str("method", r.Method).
-			Str("endpoint", endpointGroup(r.URL.Path)).
+			Str("endpoint", group).
 			Int("status", response.status).
 			Dur("duration_ms", time.Since(start)).Msg("HTTP request completed")
 	})

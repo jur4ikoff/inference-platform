@@ -179,40 +179,38 @@ func (h *AuthHandler) Authenticate(w http.ResponseWriter, r *http.Request) {
 }
 
 func mapServiceError(err error) error {
-	switch {
-	case errors.Is(err, service.ErrInvalidToken):
-		return huma.Error401Unauthorized("missing or invalid bearer token")
-	case errors.Is(err, service.ErrForbidden):
-		return huma.Error403Forbidden("access denied")
-	case errors.Is(err, service.ErrInvalidInput):
-		return huma.Error400BadRequest("invalid request")
-	case errors.Is(err, domain.ErrLastAdministrator), errors.Is(err, domain.ErrLastTeamlead):
-		return huma.Error409Conflict("operation would remove the last administrator or project teamlead")
-	case errors.Is(err, domain.ErrProjectExists):
-		return huma.Error409Conflict("project name is already reserved")
-	case errors.Is(err, domain.ErrProjectNotFound), errors.Is(err, domain.ErrMemberNotFound), errors.Is(err, domain.ErrRoleNotFound):
-		return huma.Error404NotFound("resource not found")
-	case errors.Is(err, domain.ErrRoleAlreadyExists):
-		return huma.Error409Conflict("role name is already registered")
-	case errors.Is(err, domain.ErrRoleAssigned), errors.Is(err, domain.ErrSystemRole):
-		return huma.Error409Conflict("role is protected or assigned")
-	case errors.Is(err, domain.ErrEmailAlreadyTaken):
-		return huma.Error409Conflict("email is already registered")
-	case errors.Is(err, domain.ErrLoginAlreadyTaken):
-		return huma.Error409Conflict("login is already registered")
-	case errors.Is(err, service.ErrInvalidCredentials):
-		return huma.Error401Unauthorized("invalid email or password")
-	case errors.Is(err, service.ErrInvalidCode):
-		return huma.Error401Unauthorized("invalid or expired verification code")
-	case errors.Is(err, service.ErrCodeRateLimit):
-		return huma.NewError(http.StatusTooManyRequests, "verification code recently sent")
-	case errors.Is(err, service.ErrMFAEnabled):
-		return huma.Error409Conflict("email two-factor authentication is already enabled")
-	case errors.Is(err, service.ErrPasswordWorkBusy), errors.Is(err, service.ErrMailDelivery):
-		return huma.Error503ServiceUnavailable("authentication temporarily unavailable")
-	case errors.Is(err, domain.ErrUserNotFound):
-		return huma.Error404NotFound("user not found")
-	default:
-		return huma.Error500InternalServerError("internal server error")
+	for _, mapping := range serviceErrors {
+		if errors.Is(err, mapping.cause) {
+			return huma.NewError(mapping.status, mapping.detail)
+		}
 	}
+	return huma.Error500InternalServerError("internal server error")
+}
+
+var serviceErrors = []struct {
+	cause  error
+	status int
+	detail string
+}{
+	{service.ErrInvalidToken, http.StatusUnauthorized, "missing or invalid bearer token"},
+	{service.ErrForbidden, http.StatusForbidden, "access denied"},
+	{service.ErrInvalidInput, http.StatusBadRequest, "invalid request"},
+	{domain.ErrLastAdministrator, http.StatusConflict, "operation would remove the last administrator or project teamlead"},
+	{domain.ErrLastTeamlead, http.StatusConflict, "operation would remove the last administrator or project teamlead"},
+	{domain.ErrProjectExists, http.StatusConflict, "project name is already reserved"},
+	{domain.ErrProjectNotFound, http.StatusNotFound, "resource not found"},
+	{domain.ErrMemberNotFound, http.StatusNotFound, "resource not found"},
+	{domain.ErrRoleNotFound, http.StatusNotFound, "resource not found"},
+	{domain.ErrRoleAlreadyExists, http.StatusConflict, "role name is already registered"},
+	{domain.ErrRoleAssigned, http.StatusConflict, "role is protected or assigned"},
+	{domain.ErrSystemRole, http.StatusConflict, "role is protected or assigned"},
+	{domain.ErrEmailAlreadyTaken, http.StatusConflict, "email is already registered"},
+	{domain.ErrLoginAlreadyTaken, http.StatusConflict, "login is already registered"},
+	{service.ErrInvalidCredentials, http.StatusUnauthorized, "invalid email or password"},
+	{service.ErrInvalidCode, http.StatusUnauthorized, "invalid or expired verification code"},
+	{service.ErrCodeRateLimit, http.StatusTooManyRequests, "verification code recently sent"},
+	{service.ErrMFAEnabled, http.StatusConflict, "email two-factor authentication is already enabled"},
+	{service.ErrPasswordWorkBusy, http.StatusServiceUnavailable, "authentication temporarily unavailable"},
+	{service.ErrMailDelivery, http.StatusServiceUnavailable, "authentication temporarily unavailable"},
+	{domain.ErrUserNotFound, http.StatusNotFound, "user not found"},
 }

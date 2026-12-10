@@ -22,6 +22,7 @@ import (
 	"github.com/jur4ikoff/utils/logging"
 	"github.com/jur4ikoff/utils/metrics"
 	"github.com/jur4ikoff/utils/telemetry"
+	"github.com/rs/zerolog"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"google.golang.org/grpc"
@@ -57,32 +58,8 @@ func main() {
 		}
 	}()
 
-	poolConfig, err := pgxpool.ParseConfig(cfg.DatabaseURL)
-	if err != nil {
-		logger.Error().Err(err).Msg("parse database configuration")
-		os.Exit(1)
-	}
-	poolConfig.MaxConns = cfg.DatabaseMaxConn
-	poolConfig.MinConns = cfg.DatabaseMinConn
-	poolConfig.ConnConfig.Tracer = telemetry.QueryTracer{}
-	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
-	if err != nil {
-		logger.Error().Err(err).Msg("connect to PostgreSQL")
-		os.Exit(1)
-	}
+	pool, idempotencyPool := openModelDatabases(ctx, cfg, logger)
 	defer pool.Close()
-	if err := pool.Ping(ctx); err != nil {
-		logger.Error().Err(err).Msg("ping PostgreSQL")
-		os.Exit(1)
-	}
-	idempotencyConfig := poolConfig.Copy()
-	idempotencyConfig.MaxConns = 4
-	idempotencyConfig.MinConns = 0
-	idempotencyPool, err := pgxpool.NewWithConfig(ctx, idempotencyConfig)
-	if err != nil {
-		logger.Error().Err(err).Msg("create idempotency database pool")
-		os.Exit(1)
-	}
 	defer idempotencyPool.Close()
 	connection, err := grpc.NewClient(cfg.InferenceGRPCAddr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -106,32 +83,11 @@ func main() {
 		logger.Error().Err(err).Msg("configure JWT verifier")
 		os.Exit(1)
 	}
-	root := http.NewServeMux()
-	appMetrics := metrics.New()
-	root.Handle("GET /metrics", appMetrics.Handler())
-	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	root.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		checkCtx, cancel := context.WithTimeout(r.Context(), time.Second)
-		defer cancel()
-		if err := pool.Ping(checkCtx); err != nil {
-			http.Error(w, "not ready", http.StatusServiceUnavailable)
-			return
-		}
-		result, err := healthv1.NewHealthClient(connection).Check(checkCtx, &healthv1.HealthCheckRequest{Service: "inference.v1.InferenceService"})
-		if err != nil || result.GetStatus() != healthv1.HealthCheckResponse_SERVING {
-			http.Error(w, "not ready", http.StatusServiceUnavailable)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	})
-	router := api.NewHandler(models, verifier).WithIdempotencyStore(idempotency.New(idempotencyPool)).Router()
-	root.Handle("/", router)
-	var handler http.Handler = root
-	handler = appMetrics.InstrumentHTTP(handler)
-	next := handler
-	handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(w, r.WithContext(telemetry.WithLogger(r.Context(), logger)))
-	})
+	handler := modelHTTPHandler(pool, connection, idempotencyPool, models, verifier, logger)
+	serve(ctx, cfg, logger, handler)
+}
+
+func serve(ctx context.Context, cfg config.Config, logger zerolog.Logger, handler http.Handler) {
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           telemetry.HTTPHandler(http.TimeoutHandler(handler, cfg.RequestTimeout, `{"error":"request timed out"}`), "model-service"),
@@ -160,4 +116,65 @@ func main() {
 			logger.Error().Err(err).Msg("run server")
 		}
 	}
+}
+
+func openModelDatabases(ctx context.Context, cfg config.Config, logger zerolog.Logger) (*pgxpool.Pool, *pgxpool.Pool) {
+	poolConfig, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	if err != nil {
+		logger.Error().Err(err).Msg("parse database configuration")
+		os.Exit(1)
+	}
+	poolConfig.MaxConns = cfg.DatabaseMaxConn
+	poolConfig.MinConns = cfg.DatabaseMinConn
+	poolConfig.ConnConfig.Tracer = telemetry.QueryTracer{}
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
+	if err != nil {
+		logger.Error().Err(err).Msg("connect to PostgreSQL")
+		os.Exit(1)
+	}
+	if err := pool.Ping(ctx); err != nil {
+		logger.Error().Err(err).Msg("ping PostgreSQL")
+		os.Exit(1)
+	}
+	idempotencyConfig := poolConfig.Copy()
+	idempotencyConfig.MaxConns = 4
+	idempotencyConfig.MinConns = 0
+	idempotencyPool, err := pgxpool.NewWithConfig(ctx, idempotencyConfig)
+	if err != nil {
+		logger.Error().Err(err).Msg("create idempotency database pool")
+		os.Exit(1)
+	}
+	return pool, idempotencyPool
+}
+
+func modelHTTPHandler(pool *pgxpool.Pool, connection *grpc.ClientConn, idempotencyPool *pgxpool.Pool, models *service.ModelService, verifier *auth.JWKSVerifier, logger zerolog.Logger) http.Handler {
+	root := http.NewServeMux()
+	appMetrics := metrics.New()
+	root.Handle("GET /metrics", appMetrics.Handler())
+	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	root.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		checkCtx, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		if err := pool.Ping(checkCtx); err != nil {
+			http.Error(w, "not ready", http.StatusServiceUnavailable)
+			return
+		}
+		result, err := healthv1.NewHealthClient(connection).Check(checkCtx, &healthv1.HealthCheckRequest{Service: "inference.v1.InferenceService"})
+		if err != nil || result.GetStatus() != healthv1.HealthCheckResponse_SERVING {
+			http.Error(w, "not ready", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	router := api.NewHandler(models, verifier).WithIdempotencyStore(idempotency.New(idempotencyPool)).Router()
+	root.Handle("/", router)
+	var handler http.Handler = root
+	handler = appMetrics.InstrumentHTTP(handler)
+	next := handler
+	handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(telemetry.WithLogger(r.Context(), logger))
+		defer logging.DebugHTTPRequest(r, "models")()
+		next.ServeHTTP(w, r)
+	})
+	return handler
 }

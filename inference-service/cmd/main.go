@@ -23,6 +23,8 @@ import (
 	"github.com/jur4ikoff/utils/metrics"
 	"github.com/jur4ikoff/utils/postgres"
 	"github.com/jur4ikoff/utils/telemetry"
+	"github.com/rs/zerolog"
+	"google.golang.org/grpc"
 )
 
 const shutdownTimeout = 15 * time.Second
@@ -69,29 +71,19 @@ func run() error {
 		}
 	}()
 
+	return runInference(ctx, stopSignals, cfg, routes, logger)
+}
+
+func runInference(ctx context.Context, stopSignals context.CancelFunc, cfg config.Config, routes *manager.ProxyManager, logger zerolog.Logger) error {
+	pool, deploymentRepo, err := openDeploymentDatabase(ctx, cfg, logger)
+	if err != nil {
+		return err
+	}
 	var repo service.DeploymentRepository
 	var monitorRepo manager.DeploymentRepository
-	var metricsPool *pgxpool.Pool
-	if cfg.DatabaseURL != "" {
-		startupCtx, cancelStartup := context.WithTimeout(ctx, cfg.DatabaseConnectTimeout)
-		pool, err := postgres.NewPool(startupCtx, cfg.DatabaseURL, cfg.DatabaseMaxConns, cfg.DatabaseMinConns)
-		if err != nil {
-			cancelStartup()
-			return fmt.Errorf("create PostgreSQL pool: %w", err)
-		}
-
-		deploymentRepo := repository.NewDeploymentRepository(pool)
-		repo = deploymentRepo
-		monitorRepo = deploymentRepo
-		err = deploymentRepo.Check(startupCtx)
-		cancelStartup()
-		if err != nil {
-			pool.Close()
-			return fmt.Errorf("check PostgreSQL connection: %w", err)
-		}
+	if pool != nil {
 		defer pool.Close()
-		metricsPool = pool
-		logger.Info().Msg("PostgreSQL connection established")
+		repo, monitorRepo = deploymentRepo, deploymentRepo
 	}
 
 	runtimeClient, err := runtime.NewRuntimeService(cfg.RuntimeService)
@@ -105,22 +97,9 @@ func run() error {
 	}()
 
 	deploymentService := service.NewDeploymentService(repo, cfg.Service, runtimeClient)
-	appMetrics := metrics.New()
-	project := os.Getenv("PLATFORM_COMPOSE_PROJECT")
-	if project == "" {
-		project = "inference-platform"
-	}
-	projects := os.Getenv("CONTAINER_METRICS_PROJECTS")
-	if projects == "" {
-		projects = project + ",stress-test,inference-platform-tests"
-	}
-	if err := appMetrics.Register(deploymentmetrics.NewContainerLimitsCollector(runtimeClient, projects)); err != nil {
-		return fmt.Errorf("register container limit metrics: %w", err)
-	}
-	if metricsPool != nil {
-		if err := appMetrics.Register(deploymentmetrics.NewDeploymentsCollector(metricsPool, runtimeClient)); err != nil {
-			return fmt.Errorf("register deployment metrics: %w", err)
-		}
+	appMetrics, err := newAppMetrics(pool, runtimeClient)
+	if err != nil {
+		return err
 	}
 	server := api.NewServer(deploymentService, cfg, appMetrics, logger)
 
@@ -128,17 +107,14 @@ func run() error {
 		return fmt.Errorf("init deployment service: %w", err)
 	}
 
-	var deploymentManager *manager.DeploymentManager
-	if monitorRepo != nil {
-		deploymentManager, err = manager.NewDeploymentManager(monitorRepo, runtimeClient, routes, cfg.DeploymentManager)
-		if err != nil {
-			return fmt.Errorf("create deployment manager: %w", err)
-		}
-		if err := deploymentManager.Init(ctx); err != nil {
-			return fmt.Errorf("initial deployment reconciliation: %w", err)
-		}
+	deploymentManager, err := initDeploymentManager(ctx, monitorRepo, runtimeClient, routes, cfg.DeploymentManager)
+	if err != nil {
+		return err
 	}
+	return serve(ctx, stopSignals, cfg, logger, server, deploymentManager, deploymentService, routes, appMetrics)
+}
 
+func serve(ctx context.Context, stopSignals context.CancelFunc, cfg config.Config, logger zerolog.Logger, server *grpc.Server, deploymentManager *manager.DeploymentManager, deploymentService *service.DeploymentService, routes *manager.ProxyManager, appMetrics *metrics.Metrics) error {
 	listener, err := net.Listen("tcp", cfg.GRPCAddr)
 	if err != nil {
 		return fmt.Errorf("open gRPC port: %w", err)
@@ -151,7 +127,9 @@ func run() error {
 	httpMux.Handle("/", appMetrics.InstrumentHTTP(routes))
 	httpServer := &http.Server{
 		Addr: cfg.HTTPAddr, Handler: telemetry.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			httpMux.ServeHTTP(w, r.WithContext(telemetry.WithLogger(r.Context(), logger)))
+			r = r.WithContext(telemetry.WithLogger(r.Context(), logger))
+			defer logging.DebugHTTPRequest(r, "inference-proxy")()
+			httpMux.ServeHTTP(w, r)
 		}), "inference-proxy"), ReadHeaderTimeout: 5 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return context.WithoutCancel(ctx) },
 	}
@@ -184,50 +162,74 @@ func run() error {
 		logger.Info().Str("address", readListener.Addr().String()).Msg("Internal HTTP API starting")
 	}
 
-	var stopDeploymentManager func()
-	if deploymentManager != nil {
-		managerCtx, stopManager := context.WithCancel(context.WithoutCancel(ctx))
-		managerDone := make(chan struct{})
-		stopDeploymentManager = func() {
-			stopManager()
-			<-managerDone
-		}
-		defer stopDeploymentManager()
-		go func() {
-			defer close(managerDone)
-			if err := deploymentManager.Run(managerCtx); err != nil {
-				logger.Error().Err(err).Msg("deployment manager stopped with an error")
-			}
-		}()
-		logger.Info().Msg("deployment manager started")
+	stopDeploymentManager := startDeploymentManager(ctx, deploymentManager, logger)
+	defer stopDeploymentManager()
+
+	serveFailure := waitForServers(ctx, stopSignals, server, listener, httpServers, httpListeners, logger)
+
+	shutdownServers(server, httpServers, logger)
+	return serveFailure
+}
+
+func openDeploymentDatabase(ctx context.Context, cfg config.Config, logger zerolog.Logger) (*pgxpool.Pool, *repository.DeploymentRepository, error) {
+	if cfg.DatabaseURL == "" {
+		return nil, nil, nil
+	}
+	startupCtx, cancelStartup := context.WithTimeout(ctx, cfg.DatabaseConnectTimeout)
+	pool, err := postgres.NewPool(startupCtx, cfg.DatabaseURL, cfg.DatabaseMaxConns, cfg.DatabaseMinConns)
+	if err != nil {
+		cancelStartup()
+		return nil, nil, fmt.Errorf("create PostgreSQL pool: %w", err)
 	}
 
+	deploymentRepo := repository.NewDeploymentRepository(pool)
+	err = deploymentRepo.Check(startupCtx)
+	cancelStartup()
+	if err != nil {
+		pool.Close()
+		return nil, nil, fmt.Errorf("check PostgreSQL connection: %w", err)
+	}
+	logger.Info().Msg("PostgreSQL connection established")
+	return pool, deploymentRepo, nil
+}
+
+func newAppMetrics(pool *pgxpool.Pool, runtimeClient *runtime.RuntimeService) (*metrics.Metrics, error) {
+	appMetrics := metrics.New()
+	project := os.Getenv("PLATFORM_COMPOSE_PROJECT")
+	if project == "" {
+		project = "inference-platform"
+	}
+	projects := os.Getenv("CONTAINER_METRICS_PROJECTS")
+	if projects == "" {
+		projects = project + ",stress-test,inference-platform-tests"
+	}
+	if err := appMetrics.Register(deploymentmetrics.NewContainerLimitsCollector(runtimeClient, projects)); err != nil {
+		return nil, fmt.Errorf("register container limit metrics: %w", err)
+	}
+	if pool != nil {
+		if err := appMetrics.Register(deploymentmetrics.NewDeploymentsCollector(pool, runtimeClient)); err != nil {
+			return nil, fmt.Errorf("register deployment metrics: %w", err)
+		}
+	}
+	return appMetrics, nil
+}
+
+func initDeploymentManager(ctx context.Context, repo manager.DeploymentRepository, runtimeClient *runtime.RuntimeService, routes *manager.ProxyManager, cfg config.DeploymentManagerConfig) (*manager.DeploymentManager, error) {
+	if repo == nil {
+		return nil, nil
+	}
+	deploymentManager, err := manager.NewDeploymentManager(repo, runtimeClient, routes, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("create deployment manager: %w", err)
+	}
+	if err := deploymentManager.Init(ctx); err != nil {
+		return nil, fmt.Errorf("initial deployment reconciliation: %w", err)
+	}
+	return deploymentManager, nil
+}
+
+func shutdownServers(server *grpc.Server, httpServers []*http.Server, logger zerolog.Logger) {
 	serverCount := 1 + len(httpServers)
-	serveErr := make(chan error, serverCount)
-	go func() {
-		serveErr <- server.Serve(listener)
-	}()
-	for i, srv := range httpServers {
-		go func() {
-			err := srv.Serve(httpListeners[i])
-			if errors.Is(err, http.ErrServerClosed) {
-				err = nil
-			}
-			serveErr <- err
-		}()
-	}
-
-	var serveFailure error
-	select {
-	case err := <-serveErr:
-		if err != nil {
-			serveFailure = fmt.Errorf("serve: %w", err)
-			logger.Error().Err(err).Msg("server stopped unexpectedly")
-		}
-	case <-ctx.Done():
-		stopSignals()
-	}
-
 	logger.Info().Dur("timeout", shutdownTimeout).Msg("shutting down servers")
 	stopped := make(chan struct{}, serverCount)
 	go func() {
@@ -261,8 +263,54 @@ func run() error {
 		}
 	}
 	logger.Info().Msg("servers stopped")
-	if stopDeploymentManager != nil {
-		stopDeploymentManager()
+}
+
+func waitForServers(ctx context.Context, stopSignals context.CancelFunc, server *grpc.Server, listener net.Listener, httpServers []*http.Server, httpListeners []net.Listener, logger zerolog.Logger) error {
+	serverCount := 1 + len(httpServers)
+	serveErr := make(chan error, serverCount)
+	go func() {
+		serveErr <- server.Serve(listener)
+	}()
+	for i, srv := range httpServers {
+		go func() {
+			err := srv.Serve(httpListeners[i])
+			if errors.Is(err, http.ErrServerClosed) {
+				err = nil
+			}
+			serveErr <- err
+		}()
+	}
+
+	var serveFailure error
+	select {
+	case err := <-serveErr:
+		if err != nil {
+			serveFailure = fmt.Errorf("serve: %w", err)
+			logger.Error().Err(err).Msg("server stopped unexpectedly")
+		}
+	case <-ctx.Done():
+		stopSignals()
 	}
 	return serveFailure
+}
+
+func startDeploymentManager(ctx context.Context, deploymentManager *manager.DeploymentManager, logger zerolog.Logger) func() {
+	if deploymentManager == nil {
+		return func() {}
+	}
+	managerCtx, stopManager := context.WithCancel(context.WithoutCancel(ctx))
+	managerDone := make(chan struct{})
+	stopDeploymentManager := func() {
+		stopManager()
+		<-managerDone
+	}
+	defer stopDeploymentManager()
+	go func() {
+		defer close(managerDone)
+		if err := deploymentManager.Run(managerCtx); err != nil {
+			logger.Error().Err(err).Msg("deployment manager stopped with an error")
+		}
+	}()
+	logger.Info().Msg("deployment manager started")
+	return stopDeploymentManager
 }

@@ -51,6 +51,7 @@ help: ## Показать доступные команды
 		'  test-repository-integration  Интеграционные тесты репозиториев с PostgreSQL' \
 		'  test-pipeline           unit → integration → E2E в Docker' \
 		'  benchmark-load         Нагрузочный тест сценария разработчика Lab 4' \
+		'  benchmark-observability Сравнить расходы трассировки и логирования в ЛР 6' \
 		'  benchmark-transport    Сравнить чтение и листинг по gRPC и HTTP на моковом сервере' \
 		'  test-integration    Интеграционные тесты сервисов с PostgreSQL' \
 		'  test-shuffle        Запустить unit-тесты в случайном порядке' \
@@ -224,10 +225,13 @@ test-unit-allure: ## Запустить unit-тесты, собрать и от�
 	@status=0; $(MAKE) test-unit || status=$$?; \
 	$(MAKE) allure-open ALLURE_RESULTS=unit || status=1; exit $$status
 
-.PHONY: test-pipeline test-integration benchmark-transport benchmark-load
+.PHONY: test-pipeline test-integration benchmark-transport benchmark-load benchmark-observability
 
 benchmark-load: ## Запустить нагрузочный тест Lab 4 через основной NGINX
 	python3 stress-test/run.py $(ARGS)
+
+benchmark-observability: ## Сравнить четыре режима наблюдаемости на сценариях Lab 4
+	python3 stress-test/lab6.py $(ARGS)
 
 benchmark-transport: ## Микробенчмарк операций с deployment по gRPC и HTTP
 	python3 infra/testing/transport/run.py

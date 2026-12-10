@@ -35,7 +35,7 @@ func (s *ModelService) List(ctx context.Context, input ListModelsInput) (_ Model
 	if input.Limit == 0 {
 		input.Limit = 20
 	}
-	if input.Offset < 0 || input.Limit < 1 || input.Limit > 100 || input.Offset > math.MaxInt-input.Limit {
+	if !validModelPage(input) {
 		return ModelsPage{}, ErrInvalidInput
 	}
 	// Fetch one extra row to detect the next page without counting all models.
@@ -49,29 +49,39 @@ func (s *ModelService) List(ctx context.Context, input ListModelsInput) (_ Model
 		page.NextPageToken = &nextOffset
 		models = models[:input.Limit]
 	}
-	page.Statuses = make(map[string]string, len(models))
-	if len(models) > 0 {
-		if s.runtime == nil {
-			return ModelsPage{}, ErrRuntimeUnavailable
-		}
-		ids := make([]string, len(models))
-		for i, model := range models {
-			ids[i] = model.ID
-			page.Statuses[model.ID] = "stopped"
-		}
-		statuses, err := s.runtime.GetLatestDeploymentStatuses(ctx, input.Project, ids)
-		if err != nil {
-			return ModelsPage{}, err
-		}
-		for _, model := range models {
-			if value, ok := statuses[model.ID]; ok {
-				page.Statuses[model.ID] = modelStatus(value)
-			}
-		}
+	statuses, err := s.deploymentStatuses(ctx, input.Project, models)
+	if err != nil {
+		return ModelsPage{}, err
 	}
+	page.Statuses = statuses
 	page.Models = make([]domain.Model, len(models))
 	copy(page.Models, models)
 	return page, nil
+}
+
+func (s *ModelService) deploymentStatuses(ctx context.Context, project string, models []domain.Model) (map[string]string, error) {
+	result := make(map[string]string, len(models))
+	if len(models) == 0 {
+		return result, nil
+	}
+	if s.runtime == nil {
+		return nil, ErrRuntimeUnavailable
+	}
+	ids := make([]string, len(models))
+	for i, model := range models {
+		ids[i] = model.ID
+		result[model.ID] = "stopped"
+	}
+	statuses, err := s.runtime.GetLatestDeploymentStatuses(ctx, project, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, model := range models {
+		if value, ok := statuses[model.ID]; ok {
+			result[model.ID] = modelStatus(value)
+		}
+	}
+	return result, nil
 }
 
 func modelStatus(status string) string {
@@ -89,4 +99,8 @@ func modelStatus(status string) string {
 	default:
 		return "unknown"
 	}
+}
+
+func validModelPage(input ListModelsInput) bool {
+	return input.Offset >= 0 && input.Limit >= 1 && input.Limit <= 100 && input.Offset <= math.MaxInt-input.Limit
 }

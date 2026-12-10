@@ -117,7 +117,7 @@ func (s *ModelService) Update(ctx context.Context, project, modelID string, inpu
 		log.Ctx(ctx).Info().Str("component", "ModelService").Str("model_id", result.ID).Str("project", result.Project).Msg("model updated")
 	}()
 	project, modelID = strings.TrimSpace(project), strings.TrimSpace(modelID)
-	if project == "" || !validModelID(modelID) || (input.Name == nil && input.Description == nil && input.Spec == nil) {
+	if project == "" || !validModelID(modelID) || emptyModelUpdate(input) {
 		return domain.Model{}, ErrInvalidInput
 	}
 	if input.Name != nil {
@@ -139,6 +139,10 @@ func (s *ModelService) Update(ctx context.Context, project, modelID string, inpu
 		spec = input.Spec
 	}
 	return s.models.Update(ctx, project, modelID, input.Name, input.Description, spec, s.now().UTC())
+}
+
+func emptyModelUpdate(input UpdateModelInput) bool {
+	return input.Name == nil && input.Description == nil && input.Spec == nil
 }
 
 func (s *ModelService) Delete(ctx context.Context, project, modelID string) (resultErr error) {
@@ -164,11 +168,15 @@ func (s *ModelService) Delete(ctx context.Context, project, modelID string) (res
 		return err
 	}
 	for _, deployment := range deployments {
-		if deployment.Project == project && deployment.ModelID == modelID && deployment.Status != "stopped" && deployment.Status != "failed" {
+		if blocksModelDeletion(deployment.Project, deployment.ModelID, deployment.Status, project, modelID) {
 			return ErrActiveDeployments
 		}
 	}
 	return s.models.Delete(ctx, project, modelID)
+}
+
+func blocksModelDeletion(deploymentProject, deploymentModel, status, project, modelID string) bool {
+	return deploymentProject == project && deploymentModel == modelID && status != "stopped" && status != "failed"
 }
 
 func (s *ModelService) Start(ctx context.Context, project, modelID string) (_ domain.ModelState, resultErr error) {

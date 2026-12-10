@@ -116,7 +116,7 @@ func (s *RoleService) UpdateRole(ctx context.Context, id domain.RoleID, update d
 	if id <= 0 {
 		return domain.Role{}, ErrInvalidInput
 	}
-	if update.Name == nil && update.AllPermissions == nil && update.CanReadProject == nil && update.CanUpdateProject == nil && update.CanDeleteProject == nil && update.CanManageMembers == nil && update.CanCreateModel == nil && update.CanReadModel == nil && update.CanUpdateModel == nil && update.CanDeleteModel == nil && update.CanStartModel == nil && update.CanStopModel == nil {
+	if emptyRoleUpdate(update) {
 		return domain.Role{}, ErrInvalidInput
 	}
 	if update.Name != nil {
@@ -127,6 +127,20 @@ func (s *RoleService) UpdateRole(ctx context.Context, id domain.RoleID, update d
 		update.Name = &name
 	}
 	return s.roles.Update(ctx, actor, id, update)
+}
+
+func emptyRoleUpdate(update domain.RoleUpdate) bool {
+	return emptyProjectRoleUpdate(update) && emptyModelRoleUpdate(update)
+}
+
+func emptyProjectRoleUpdate(update domain.RoleUpdate) bool {
+	return update.Name == nil && update.AllPermissions == nil && update.CanReadProject == nil &&
+		update.CanUpdateProject == nil && update.CanDeleteProject == nil && update.CanManageMembers == nil
+}
+
+func emptyModelRoleUpdate(update domain.RoleUpdate) bool {
+	return update.CanCreateModel == nil && update.CanReadModel == nil && update.CanUpdateModel == nil &&
+		update.CanDeleteModel == nil && update.CanStartModel == nil && update.CanStopModel == nil
 }
 
 func (s *RoleService) DeleteRole(ctx context.Context, id domain.RoleID) (resultErr error) {
