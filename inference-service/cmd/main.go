@@ -300,11 +300,6 @@ func startDeploymentManager(ctx context.Context, deploymentManager *manager.Depl
 	}
 	managerCtx, stopManager := context.WithCancel(context.WithoutCancel(ctx))
 	managerDone := make(chan struct{})
-	stopDeploymentManager := func() {
-		stopManager()
-		<-managerDone
-	}
-	defer stopDeploymentManager()
 	go func() {
 		defer close(managerDone)
 		if err := deploymentManager.Run(managerCtx); err != nil {
@@ -312,5 +307,8 @@ func startDeploymentManager(ctx context.Context, deploymentManager *manager.Depl
 		}
 	}()
 	logger.Info().Msg("deployment manager started")
-	return stopDeploymentManager
+	return func() {
+		stopManager()
+		<-managerDone
+	}
 }

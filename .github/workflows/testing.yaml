@@ -6,7 +6,8 @@ on:
 permissions:
   contents: read
 jobs:
-  unit:
+  lint:
+    name: Linters and Go complexity
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -16,13 +17,11 @@ jobs:
         with:
           go-version-file: user-service/go.mod
           cache-dependency-path: '**/go.sum'
-      - name: Run static analysis
+      - name: Run prek linters and Go complexity checks
         run: |
           python3 -m venv "$RUNNER_TEMP/prek"
           "$RUNNER_TEMP/prek/bin/python" -m pip install 'prek==0.4.13'
           make lint PREK="$RUNNER_TEMP/prek/bin/prek"
-      - name: Run unit tests
-        run: make test-unit
       - name: Upload Go code metrics
         if: always()
         uses: actions/upload-artifact@v6
@@ -31,6 +30,19 @@ jobs:
           path: test-results/code-metrics/go.csv
           if-no-files-found: warn
           retention-days: 14
+  unit:
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: user-service/go.mod
+          cache-dependency-path: '**/go.sum'
+      - name: Run unit tests
+        run: make test-unit
       - name: Upload unit test results
         if: always()
         uses: actions/upload-artifact@v6
@@ -59,7 +71,7 @@ jobs:
           key: allure-tests-${{ github.job }}-${{ github.ref_name }}-${{ github.run_number }}-${{ github.run_attempt }}
           restore-keys: |
             allure-tests-${{ github.job }}-${{ github.ref_name }}-
-      - name: Run ${{ github.job }} tests
+      - name: Run test pipeline
         run: python3 infra/testing/run_test_pipeline.py "$GITHUB_JOB"
       - name: Finalize after cancellation or early failure
         if: always()
